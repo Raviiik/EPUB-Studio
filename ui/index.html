@@ -1,0 +1,1081 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EPUB Viewer</title>
+<style>
+:root{
+  --bg:#f4f5f3;--panel:#e9ebe7;--panel2:#dde0da;--line:#cdd1ca;--ink:#1d2421;--mute:#68716b;
+  --accent:#33449c;--accent-ink:#fff;--hit:#ffe27a;--del:#f6c9c4;--del-ink:#7d1f16;--ins:#c6ebcb;--ins-ink:#14532d;--err:#b42318;
+  --sb:#8a97dd;--sbh:#33449c;--edit:#c2410c;
+  --ui:"Noto Sans",system-ui,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
+  --text:"Noto Sans","Noto Sans Devanagari","Nirmala UI",sans-serif;
+  --ease:cubic-bezier(.22,.8,.3,1);
+}
+:root[data-theme=dark]{
+  --bg:#14181c;--panel:#1b2127;--panel2:#242c33;--line:#2f3841;--ink:#d8dfe4;--mute:#8a96a0;
+  --accent:#7f93ff;--accent-ink:#0d1226;--hit:#6b5b10;--del:#5a2420;--del-ink:#ffc9c2;--ins:#1d4a2a;--ins-ink:#bff0c9;--err:#ff8a80;
+  --sb:#4b5aa8;--sbh:#7f93ff;--edit:#fb923c;
+}
+@font-face{font-family:"Noto Sans";font-weight:400;font-style:normal;src:local("Noto Sans"),local("NotoSans-Regular"),url("fonts/NotoSans-Regular.ttf") format("truetype")}
+@font-face{font-family:"Noto Sans";font-weight:700;font-style:normal;src:local("Noto Sans Bold"),local("NotoSans-Bold"),url("fonts/NotoSans-Bold.ttf") format("truetype")}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{display:grid;grid-template-columns:268px minmax(0,1fr);background:var(--bg);color:var(--ink);font:13px/1.4 var(--ui);overflow:hidden}
+body,#side,#panel,#tabs,#bar,#results,.gh,.file,.tab,input,select,button{transition:background-color .25s,color .25s,border-color .25s,box-shadow .2s,transform .12s var(--ease),opacity .2s}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:4px 10px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent);transform:translateY(-1px)}
+button:active:not(:disabled){transform:translateY(0) scale(.96)}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+button.ib{display:inline-flex;align-items:center;justify-content:center;padding:5px 8px;min-width:32px}
+.chev{display:inline-flex;width:14px;color:var(--mute)}
+.chev .i{width:14px;height:14px;transition:transform .15s var(--ease)}
+.chev.open .i,#repToggle.open .i{transform:rotate(90deg)}
+#repToggle .i{transition:transform .15s var(--ease)}
+.file .bk{color:var(--mute);width:14px;height:14px}
+#empty .i{width:40px;height:40px;margin:0 auto 4px;opacity:.5}
+#empty button .i{width:20px;height:20px;margin:0;opacity:1}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+button.on{background:var(--edit);color:#fff;border-color:var(--edit)}
+input[type=text],input:not([type]),select{background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:5px 8px;min-width:0}
+input[type=text]:focus,input:not([type]):focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+
+/* ── Scrollbars ── */
+::-webkit-scrollbar{width:12px;height:12px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--sb);border-radius:10px;border:3px solid transparent;background-clip:padding-box;min-height:40px}
+::-webkit-scrollbar-thumb:hover{background:var(--sbh);background-clip:padding-box}
+::-webkit-scrollbar-thumb:active{background:var(--sbh);background-clip:padding-box}
+::-webkit-scrollbar-corner{background:transparent}
+
+/* ── Sidebar ── */
+#side{display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line);min-height:0}
+.side-head{display:flex;gap:8px;align-items:center;padding:10px 10px 6px}
+.side-head .tgl{margin-left:auto}
+#dirName{padding:0 12px 8px;color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#filter{margin:0 10px 8px}
+#files{flex:1;overflow:auto;padding-bottom:8px}
+.file{display:flex;gap:8px;align-items:center;padding:5px 12px;cursor:pointer;border-left:3px solid transparent}
+.file:hover{background:var(--panel2);padding-left:15px}
+.file.open{border-left-color:var(--mute)}
+.file.active{background:var(--panel2);border-left-color:var(--accent);font-weight:600}
+.file .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file .dot{color:var(--edit);animation:pulse 1.4s ease-in-out infinite}
+.file.nohit .nm{opacity:.45}
+.badge{background:var(--accent);color:var(--accent-ink);border-radius:9px;padding:0 7px;font-size:11px;font-variant-numeric:tabular-nums;animation:pop .25s var(--ease)}
+
+/* ── Main area ── */
+#main{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;min-width:0;min-height:0}
+#tabs{display:flex;overflow-x:auto;background:var(--panel);border-bottom:1px solid var(--line);min-height:34px}
+.tab{display:flex;align-items:center;gap:6px;max-width:230px;padding:0 6px 0 12px;border-right:1px solid var(--line);cursor:pointer;color:var(--mute);white-space:nowrap;box-shadow:inset 0 0 0 var(--accent)}
+.tab.fresh{animation:tabIn .22s var(--ease)}
+.tab span{overflow:hidden;text-overflow:ellipsis}
+.tab:hover{background:var(--panel2);color:var(--ink)}
+.tab.active{background:var(--bg);color:var(--ink);box-shadow:inset 0 2px 0 var(--accent)}
+.tab .x{border:0;background:none;padding:3px;min-width:0;border-radius:4px;color:inherit;display:inline-flex}
+.tab .x .i{width:14px;height:14px}
+.tab .x:hover{background:var(--line);transform:none}
+.tab .dot{color:var(--edit);animation:pulse 1.4s ease-in-out infinite}
+#bar{position:relative;display:flex;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line)}
+#bar.editing{background:color-mix(in srgb,var(--edit) 10%,var(--bg))}
+#bar select{flex:0 1 380px;min-width:140px}
+#bar .sp{flex:1}
+#bar .sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+#zv{width:44px;text-align:center;color:var(--mute);font-variant-numeric:tabular-nums}
+#prog{position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--accent);transform-origin:left;transform:scaleX(0);transition:transform .12s linear}
+
+#view{position:relative;min-height:0;background:var(--bg)}
+.scroller{position:absolute;inset:0;overflow:auto;overflow-anchor:none}
+.scroller.off{visibility:hidden;pointer-events:none}
+.scroller:not(.off){animation:fadeIn .25s ease-out}
+.col{min-height:100%}
+.chap{border-bottom:1px solid var(--line)}
+.clab{padding:5px 14px;font-size:11px;color:var(--mute);background:var(--panel);border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cbody{position:relative;min-height:1100px;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--accent) 9%,transparent) 50%,transparent 70%) 0 0/250% 100%;animation:shimmer 1.4s linear infinite}
+.chap.loaded .cbody{min-height:0;background:none;animation:none}
+.cbody iframe{display:block;width:100%;height:40px;border:0;background:#fff;opacity:0;transition:opacity .12s ease-out}
+.chap.loaded iframe{opacity:1}
+.cbody .frame-error{display:none;padding:10px 14px;color:var(--err);font-size:12px}
+.chap.failed .cbody .frame-error{display:block}
+:root[data-theme=dark] .cbody iframe{background:#14181c}
+#empty{position:absolute;inset:0;display:grid;place-content:center;gap:12px;text-align:center;color:var(--mute);animation:fadeIn .4s ease-out}
+
+/* ── Search panel ── */
+#panel{position:relative;display:flex;flex-direction:column;height:var(--ph,280px);min-height:90px;border-top:1px solid var(--line);background:var(--panel)}
+#busy{position:absolute;top:-1px;left:0;right:0;height:2px;overflow:hidden;opacity:0;pointer-events:none}
+#busy.on{opacity:1}
+#busy::before{content:"";position:absolute;top:0;bottom:0;left:0;width:30%;background:var(--accent);animation:slide 1s var(--ease) infinite}
+#grip{height:5px;margin-top:-3px;cursor:ns-resize;flex:none}
+#panel .row{display:flex;gap:6px;align-items:center;padding:6px 10px}
+#repRow{animation:dropIn .2s var(--ease)}
+#q,#r{flex:1;font-family:var(--mono)}
+/* both search rows share one grid, so the fields and buttons line up */
+#searchbox{display:grid;grid-template-columns:34px minmax(0,1fr) 34px 34px 34px auto;gap:8px 6px;align-items:center;padding:6px 10px;flex:none}
+#panel #searchbox .row{display:contents}
+#panel #searchbox .row[hidden]{display:none}
+#searchbox button{width:34px;min-width:0;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+#searchbox input{width:100%;min-width:0;height:32px;box-sizing:border-box}
+#r{grid-column:2}
+#doRep{grid-column:3}
+.tgl{min-width:32px;padding:4px 6px;font-family:var(--mono)}
+.tgl.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+#status{color:var(--mute);margin-left:6px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#status.err{color:var(--err)}
+#results{flex:1;overflow:auto;border-top:1px solid var(--line);background:var(--bg)}
+.gh{display:flex;gap:8px;align-items:center;padding:4px 10px;background:var(--panel);position:sticky;top:0;cursor:pointer;border-bottom:1px solid var(--line)}
+.gh:hover{background:var(--panel2)}
+.gh .gn{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.hit{display:flex;gap:10px;padding:3px 10px 3px 34px;cursor:pointer;align-items:baseline;border-left:3px solid transparent}
+.hit:hover{background:var(--panel);border-left-color:var(--accent)}
+.hit .ch{flex:none;width:130px;color:var(--mute);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hit .ctx{flex:1;font-family:var(--text);font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hit mark{background:var(--hit);color:inherit;border-radius:2px}
+.hit del{background:var(--del);color:var(--del-ink);text-decoration:line-through;border-radius:2px}
+.hit ins{background:var(--ins);color:var(--ins-ink);text-decoration:none;border-radius:2px}
+.hit ins:empty::before{content:"∅"}
+.more{margin:6px 34px}
+.none{padding:14px;color:var(--mute)}
+
+dialog{border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:18px 20px;max-width:420px}
+dialog[open]{animation:dlgIn .2s var(--ease)}
+dialog::backdrop{background:rgba(0,0,0,.4);animation:fadeIn .2s}
+dialog .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+#toast{position:fixed;right:16px;bottom:16px;background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:6px;max-width:420px;opacity:0;transform:translateY(12px);pointer-events:none;transition:opacity .25s,transform .25s var(--ease)}
+#toast.show{opacity:1;transform:none}
+
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes tabIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+@keyframes dropIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+@keyframes dlgIn{from{opacity:0;transform:scale(.94) translateY(8px)}to{opacity:1;transform:none}}
+@keyframes pop{from{transform:scale(.5);opacity:0}to{transform:none;opacity:1}}
+@keyframes pulse{50%{opacity:.35}}
+@keyframes shimmer{from{background-position:150% 0}to{background-position:-100% 0}}
+@keyframes slide{0%{left:-30%}100%{left:100%}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<aside id="side">
+  <div class="side-head">
+    <button id="openDir" class="primary ib" title="Open folder (Ctrl+O)"><i data-ic="folder-open"></i></button>
+    <button id="rec" class="tgl ib on" title="Include subfolders"><i data-ic="folder-tree"></i></button>
+  </div>
+  <div id="dirName"></div>
+  <input id="filter" placeholder="Filter by name (Ctrl+P)">
+  <div id="files"></div>
+</aside>
+
+<main id="main">
+  <div id="tabs"></div>
+  <div id="bar">
+    <button id="prev" class="ib" title="Previous chapter"><i data-ic="chevron-left"></i></button>
+    <select id="chap" title="Chapter"></select>
+    <button id="next" class="ib" title="Next chapter"><i data-ic="chevron-right"></i></button>
+    <span class="sep"></span>
+    <button id="edit" class="ib" title="Edit mode (Ctrl+E)"><i data-ic="pencil"></i></button>
+    <button id="undo" class="ib" title="Undo (Ctrl+Z)"><i data-ic="undo"></i></button>
+    <button id="redo" class="ib" title="Redo (Ctrl+Y / Ctrl+Shift+Z)"><i data-ic="redo"></i></button>
+    <button id="save" class="ib" title="Save (Ctrl+S)"><i data-ic="save"></i></button>
+    <button id="bak" class="tgl ib on" title="Create a .bak backup (on the first save and when replacing)"><i data-ic="copy"></i></button>
+    <span class="sp"></span>
+    <button id="zm" class="ib" title="Zoom out"><i data-ic="zoom-out"></i></button><span id="zv">100%</span><button id="zp" class="ib" title="Zoom in"><i data-ic="zoom-in"></i></button>
+    <button id="theme" class="ib" title="Toggle theme"></button>
+    <div id="prog"></div>
+  </div>
+  <div id="view">
+    <div id="empty"><i data-ic="book-open"></i><div>Open a folder containing .epub files or drop .epub files here</div><div><button id="openDir2" class="primary ib" title="Open folder (Ctrl+O)"><i data-ic="folder-open"></i></button></div></div>
+  </div>
+
+  <section id="panel">
+    <div id="busy"></div>
+    <div id="grip"></div>
+    <div id="searchbox">
+    <div class="row">
+      <button id="repToggle" class="ib" title="Show replace options"><i data-ic="chevron-right"></i></button>
+      <input id="q" placeholder="Search all files in the list (Ctrl+Shift+F)" spellcheck="false">
+      <button class="tgl" id="tCase" title="Match case">Aa</button>
+      <button class="tgl on" id="tRe" title="Regular expression">.*</button>
+      <button class="tgl" id="tWord" title="Whole word">\b</button>
+      <span id="status"></span>
+    </div>
+    <div class="row" id="repRow" hidden>
+      <input id="r" placeholder="Replace with ($1, ${name} for capture groups)" spellcheck="false">
+      <button id="doRep" class="primary ib" title="Replace in selected files"><i data-ic="replace"></i></button>
+    </div>
+    </div>
+    <div id="results"><div class="none">Enter a query — all files in the list on the left are searched as you type.</div></div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <div id="dlgText"></div>
+  <div class="btns"><button id="dlgNo">Cancel</button><button id="dlgYes" class="primary">Yes</button></div>
+</dialog>
+<div id="toast"></div>
+
+<script>
+const T = window.__TAURI__;
+const invoke = T.core.invoke;
+const BASE = navigator.userAgent.includes('Windows') ? 'http://epub.localhost' : 'epub://localhost';
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ICONS = {
+  'folder-open': '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+  'folder-tree': '<path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M3 5a2 2 0 0 0 2 2h3"/><path d="M3 3v13a2 2 0 0 0 2 2h3"/>',
+  'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'pencil': '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  'undo': '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"/>',
+  'redo': '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13"/>',
+  'save': '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/>',
+  'copy': '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  'zoom-in': '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/>',
+  'zoom-out': '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/>',
+  'sun': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  'moon': '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  'x': '<path d="M18 6 6 18M6 6l12 12"/>',
+  'replace': '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  'book': '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
+  'book-open': '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
+};
+const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+const hydrate = (root = document) => root.querySelectorAll('i[data-ic]').forEach(el => el.outerHTML = ic(el.dataset.ic));
+const isOn = id => $(id).classList.contains('on');
+const stem = p => (p.split('/').pop() || p).replace(/\.[^.]+$/, '');
+
+const state = { dir: null, files: [], tabs: [], active: null, zoom: 1, dark: matchMedia('(prefers-color-scheme:dark)').matches };
+let S = freshSearch();
+let gen = 0, timer = 0, paint = 0, repOn = false, docSeq = 0;
+const pendingDocs = new Map();
+
+function freshSearch() {
+  return { results: new Map(), open: new Set(), off: new Set(), limit: new Map(), done: 0, total: 0, hits: 0, finished: true, errors: 0, firstError: null, err: null, autoOpened: false };
+}
+const fileById = id => state.files.find(f => f.id === id);
+const visibleFiles = () => {
+  const q = $('#filter').value.trim().toLowerCase();
+  return q ? state.files.filter(f => f.rel.toLowerCase().includes(q)) : state.files;
+};
+const dirtyCount = t => t.frames.filter(f => f.dirty).length;
+
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.style.background = bad ? 'var(--err)' : ''; t.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3500);
+}
+function ask(html, yes = 'Yes') {
+  return new Promise(res => {
+    const d = $('#dlg'); $('#dlgText').innerHTML = html; $('#dlgYes').textContent = yes;
+    const done = v => { d.close(); res(v); };
+    $('#dlgYes').onclick = () => done(true);
+    $('#dlgNo').onclick = () => done(false);
+    d.oncancel = () => res(false);
+    d.showModal();
+  });
+}
+
+/* ───────── Theme / zoom ───────── */
+function applyTheme() {
+  document.documentElement.dataset.theme = state.dark ? 'dark' : 'light';
+  $('#theme').innerHTML = ic(state.dark ? 'sun' : 'moon');
+  $('#theme').title = state.dark ? 'Light theme' : 'Dark theme';
+  state.tabs.forEach(t => t.frames.forEach(f => f.loaded && send(f, { type: 'theme', dark: state.dark })));
+}
+function applyZoom() {
+  $('#zv').textContent = Math.round(state.zoom * 100) + '%';
+  state.tabs.forEach(t => t.col.style.zoom = state.zoom);
+}
+$('#theme').onclick = () => { state.dark = !state.dark; applyTheme(); };
+$('#zm').onclick = () => { state.zoom = Math.max(.5, +(state.zoom - .1).toFixed(2)); applyZoom(); };
+$('#zp').onclick = () => { state.zoom = Math.min(3, +(state.zoom + .1).toFixed(2)); applyZoom(); };
+
+/* ───────── Folder and files ───────── */
+async function pickDir() {
+  const d = await T.dialog.open({ directory: true, multiple: false });
+  if (d) loadDir(d);
+}
+async function loadDir(dir) {
+  if (state.tabs.some(dirtyCount) && !await ask('There are unsaved changes. Change folders and discard them?', 'Change')) return;
+  let files;
+  try { files = await invoke('list_dir', { path: dir, recursive: isOn('#rec') }); }
+  catch (e) { toast(String(e), true); return; }
+  [...state.tabs].forEach(t => closeTab(t, true));
+  state.files = files; state.dir = dir; localStorage.setItem('dir', dir);
+  S = freshSearch(); gen++;
+  $('#dirName').textContent = dir; $('#dirName').title = dir;
+  renderFiles(); renderResults(); renderStatus();
+  if ($('#q').value) schedule(0);
+  await restoreSession();
+}
+async function openDropped(paths) {
+  let entries;
+  try { entries = await invoke('open_files', { paths }); }
+  catch (e) { toast(String(e), true); return; }
+  if (!entries.length) return; // nothing to open: keep the current tabs
+  if (state.tabs.some(dirtyCount) && !await ask('There are unsaved changes. Discard and open dropped files?', 'Open')) return;
+  [...state.tabs].forEach(t => closeTab(t, true));
+  state.files = entries;
+  state.dir = null;
+  S = freshSearch(); gen++;
+  const label = entries.length === 1 ? entries[0].name : `Dropped: ${entries.length} files`;
+  $('#dirName').textContent = label; $('#dirName').title = label;
+  renderFiles(); renderResults(); renderStatus();
+  if ($('#q').value) schedule(0);
+  if (entries.length) openFile(entries[0].id);
+}
+$('#openDir').onclick = $('#openDir2').onclick = pickDir;
+$('#rec').onclick = () => { $('#rec').classList.toggle('on'); state.dir && loadDir(state.dir); };
+$('#bak').onclick = () => $('#bak').classList.toggle('on');
+$('#filter').oninput = () => { renderFiles(); schedule(300); };
+$('#filter').onkeydown = e => {
+  if (e.key === 'Enter') { const f = visibleFiles()[0]; if (f) openFile(f.id); }
+};
+
+function renderFiles() {
+  const list = visibleFiles(), searching = S.results.size > 0 || !S.finished;
+  $('#files').innerHTML = list.map(f => {
+    const n = S.results.get(f.id)?.length, tab = state.tabs.find(t => t.id === f.id);
+    const cls = ['file', tab ? 'open' : '', state.active?.id === f.id ? 'active' : '', searching && !n && S.finished ? 'nohit' : ''].join(' ');
+    return `<div class="${cls}" data-id="${f.id}" title="${esc(f.rel)}">${ic('book', 'bk')}<span class="nm">${esc(f.name)}</span>${tab && dirtyCount(tab) ? '<span class="dot">●</span>' : ''}${n ? `<span class="badge">${n}</span>` : ''}</div>`;
+  }).join('') || '<div class="none">No files</div>';
+}
+$('#files').onclick = e => { const el = e.target.closest('.file'); if (el) openFile(+el.dataset.id); };
+
+/* ───────── Tabs: each one is a continuous chapter stream ───────── */
+const encodeBookPath = path => String(path).split('/').map(encodeURIComponent).join('/');
+const decodeBookPath = path => String(path).split('/').map(part => { try { return decodeURIComponent(part); } catch (e) { return part; } }).join('/');
+const url = (t, path, load = 0) => `${BASE}/${t.id}/${encodeBookPath(path)}?v=${t.ver}&__load=${load}`;
+const send = (f, m) => f.iframe.contentWindow && f.iframe.contentWindow.postMessage({ ...m, __load: f.loadSeq }, '*');
+const rel = (t, el) => el.getBoundingClientRect().top - t.scroller.getBoundingClientRect().top + t.scroller.scrollTop;
+
+function addFrame(tab, i) {
+  const c = tab.info.spine[i];
+  const div = document.createElement('div');
+  div.className = 'chap'; div.dataset.i = i;
+  div.innerHTML = `<div class="clab">${i + 1}. ${esc(c.label)}</div><div class="cbody"><iframe sandbox="allow-scripts"></iframe><div class="frame-error">Не удалось загрузить раздел. Повторите переход.</div></div>`;
+  tab.col.appendChild(div);
+  const f = { div, iframe: div.querySelector('iframe'), errorBox: div.querySelector('.frame-error'), started: false, loaded: false, shown: false, dirty: false, pending: null, loadSeq: 0, noteQ: [] };
+  tab.frames[i] = f;
+}
+const AHEAD_REST = 3500;
+const BEHIND_REST = 2500;
+const MAX_REACH = 14000;
+const REACH_MS = 1600;
+const PREFETCH_EXTRA = 9000;
+const MAX_INFLIGHT = 6;
+const STALL_MS = 6000;
+
+function loadFrame(tab, i, force = false) {
+  const f = tab.frames[i];
+  if (f.started && !force) return;
+  clearTimeout(f.loadTimer);
+  f.started = true; f.loaded = false; f.shown = false; f.failed = false; f.t0 = performance.now();
+  f.div.classList.remove('failed');
+  f.iframe.style.height = '40px';
+  f.loadSeq = (f.loadSeq || 0) + 1;
+  f.noteQ = [];
+  const seq = f.loadSeq;
+  f.iframe.src = url(tab, tab.info.spine[i].path, seq);
+  f.loadTimer = setTimeout(() => {
+    if (f.loadSeq !== seq || f.loaded) return;
+    f.failed = true; f.shown = true; f.div.classList.add('loaded', 'failed');
+    f.iframe.style.height = '40px';
+    if (f.errorBox) f.errorBox.textContent = 'Не удалось загрузить раздел. Проверьте EPUB или повторите переход.';
+    pumpSoon(tab);
+  }, 10000);
+}
+function reloadFrame(tab, i) { loadFrame(tab, i, true); }
+
+function trackVel(t) {
+  const now = performance.now(), y = t.scroller.scrollTop;
+  if (t.sT !== undefined) {
+    const dt = now - t.sT, dy = y - t.sY;
+    if (dt <= 0) {}
+    else if (dt > 250 || Math.abs(dy) > t.scroller.clientHeight * 6) t.vel = 0;
+    else t.vel = (t.vel || 0) * .5 + (dy / dt) * .5;
+  }
+  t.sT = now; t.sY = y;
+}
+
+function pump(tab) {
+  if (!state.tabs.includes(tab)) return;
+  tab.pumpAt = performance.now();
+  const sr = tab.scroller.getBoundingClientRect();
+  if (!sr.height) return;
+  const v = tab.vel || 0, reach = Math.min(MAX_REACH, Math.abs(v) * REACH_MS);
+  const lead = AHEAD_REST + reach, trail = v === 0 ? AHEAD_REST : BEHIND_REST;
+  const above = v < 0 ? lead : trail, below = v > 0 ? lead : trail;
+  const preAbove = above + (v <= 0 ? PREFETCH_EXTRA : PREFETCH_EXTRA / 3);
+  const preBelow = below + (v >= 0 ? PREFETCH_EXTRA : PREFETCH_EXTRA / 3);
+
+  const now = performance.now();
+  let busy = 0;
+  const live = [], pre = [];
+  for (let i = 0; i < tab.frames.length; i++) {
+    const f = tab.frames[i];
+    if (f.started) { if (!f.loaded && !f.shown && now - f.t0 < STALL_MS) busy++; continue; }
+    const r = f.div.getBoundingClientRect(), top = r.top - sr.top, bot = r.bottom - sr.top;
+    if (top > sr.height + preBelow || bot < -preAbove) continue;
+    const d = top > sr.height ? top - sr.height : bot < 0 ? -bot : 0;
+    const behind = v > 0 ? bot < 0 : v < 0 ? top > sr.height : false;
+    const score = behind ? d * 3 : d;
+    pre.push({ i, d: score });
+    if (top < sr.height + below && bot > -above) live.push({ i, d: score });
+  }
+  live.sort((a, b) => a.d - b.d);
+  for (const x of live) {
+    if (busy >= MAX_INFLIGHT) break;
+    loadFrame(tab, x.i); busy++;
+  }
+  const paths = pre.filter(x => !tab.frames[x.i].started && !tab.frames[x.i].pre)
+    .sort((a, b) => a.d - b.d).slice(0, 16)
+    .map(x => { tab.frames[x.i].pre = true; return tab.info.spine[x.i].path; });
+  if (paths.length) invoke('prefetch', { id: tab.id, paths }).catch(() => {});
+}
+
+function schedulePump(t) {
+  if (performance.now() - (t.pumpAt || 0) > 70) pump(t);
+  clearTimeout(t.idleT);
+  t.idleT = setTimeout(() => { t.vel = 0; pump(t); }, 160);
+}
+function pumpSoon(t) {
+  if (t.soonT) return;
+  t.soonT = setTimeout(() => { t.soonT = 0; pump(t); }, 30);
+}
+
+async function openFile(id, { chapter = null, mark = null } = {}) {
+  // Search results are tied to the exact query generation which created them.
+  // A slow get_book() response must not apply an obsolete highlight afterwards.
+  let tab = state.tabs.find(t => t.id === id);
+  if (!tab) {
+    let info;
+    try { info = await invoke('get_book', { id }); } catch (e) { toast(String(e), true); return; }
+    if (mark && mark.searchGen !== gen) return;
+    const scroller = document.createElement('div'); scroller.className = 'scroller off';
+    const col = document.createElement('div'); col.className = 'col'; col.style.zoom = state.zoom;
+    scroller.appendChild(col); $('#view').appendChild(scroller);
+    tab = { id, info, scroller, col, frames: [], ver: 0, idx: 0, edit: false, last: null, backedUp: false, fresh: true, vel: 0 };
+    scroller.addEventListener('scroll', () => { trackVel(tab); trackScroll(tab); schedulePump(tab); }, { passive: true });
+    scroller.addEventListener('wheel', e => {
+      if (!e.ctrlKey) return;
+      e.preventDefault(); state.zoom = Math.min(3, Math.max(.5, +(state.zoom + (e.deltaY < 0 ? .1 : -.1)).toFixed(2))); applyZoom();
+    }, { passive: false });
+    ['wheel', 'pointerdown', 'touchstart'].forEach(ev => scroller.addEventListener(ev, () => release(tab), { passive: true }));
+    info.spine.forEach((_, i) => addFrame(tab, i));
+    state.tabs.push(tab);
+  }
+  if (mark && mark.searchGen !== undefined && mark.searchGen !== gen) return;
+  activate(tab);
+  if (chapter) goto(tab, chapter, { mark });
+}
+
+/** Resolve an EPUB href using URL rules (relative path, percent escapes, query and fragment). */
+function resolveEpubHref(tab, fromPath, href) {
+  try {
+    const base = new URL(`${BASE}/${tab.id}/${encodeBookPath(fromPath || '')}`);
+    const u = new URL(href, base);
+    const expected = new URL(BASE);
+    if (u.protocol !== expected.protocol || u.host !== expected.host) return null;
+    const m = u.pathname.match(/^\/(\d+)\/(.*)$/);
+    if (!m || +m[1] !== tab.id) return null;
+    let id = '';
+    try { id = u.hash ? decodeURIComponent(u.hash.slice(1)) : ''; } catch (e) { id = u.hash.slice(1); }
+    return { path: decodeBookPath(m[2]), id };
+  } catch (e) { return null; }
+}
+function normalizeBookPath(path) {
+  const parts = [];
+  for (const seg of String(path || '').replace(/^\/+/, '').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') parts.pop(); else parts.push(seg);
+  }
+  return parts.join('/');
+}
+function resolveInSpine(tab, fromPath, target) {
+  if (!target) return tab.info.spine.findIndex(c => c.path === fromPath);
+  const direct = normalizeBookPath(target);
+  let idx = tab.info.spine.findIndex(c => c.path === direct);
+  if (idx >= 0) return idx;
+  const resolved = resolveEpubHref(tab, fromPath, target);
+  if (!resolved) return -1;
+  return tab.info.spine.findIndex(c => c.path === resolved.path);
+}
+function ensureFrame(tab, path) {
+  const normalized = normalizeBookPath(path);
+  if (!normalized) return -1;
+  let i = tab.info.spine.findIndex(c => c.path === normalized);
+  if (i >= 0) return i;
+  i = tab.info.spine.length;
+  tab.info.spine.push({ path: normalized, label: stem(normalized) });
+  addFrame(tab, i);
+  if (tab === state.active) renderBar();
+  return i;
+}
+
+/** Find the link that points to a note (ids) in chapter noteIdx and jump to it. */
+async function findRef(tab, noteIdx, ids) {
+  for (const { path } of [...tab.info.spine]) {
+    const res = await fetch(url(tab, path));
+    if (!res.ok) continue;
+    const src = await res.text();
+    if (!ids.some(id => src.includes('#' + id) || src.includes('#' + encodeURIComponent(id)))) continue;
+    const doc = new DOMParser().parseFromString(src, 'text/html');
+    const n = [...doc.querySelectorAll('a[href]')].findIndex(a => {
+      const target = resolveEpubHref(tab, path, a.getAttribute('href'));
+      return !!target && ids.includes(target.id) && tab.info.spine[noteIdx]?.path === target.path;
+    });
+    if (n >= 0) return goto(tab, path, { gotoref: { n } });
+  }
+  toast('No reference to this note was found', true);
+}
+
+/* Session: books not closed by the user are reopened at the same place. */
+const loadSession = () => { try { return JSON.parse(localStorage.getItem('session')) || {}; } catch (e) { return {}; } };
+const storeSession = s => { try { localStorage.setItem('session', JSON.stringify(s)); } catch (e) {} };
+const sessionKey = id => { const f = fileById(id); return state.dir && f ? state.dir + '|' + f.rel : null; };
+let restoring = false;
+function remember(t) {
+  const k = sessionKey(t.id), f = t.frames[t.idx];
+  if (restoring || !k || !f || !t.scroller.clientHeight) return;
+  const s = loadSession();
+  Object.values(s).forEach(v => v.active = false);
+  s[k] = { i: t.idx, off: t.scroller.scrollTop - rel(t, f.div), active: t === state.active };
+  storeSession(s);
+}
+function forget(id) {
+  const k = sessionKey(id), s = loadSession();
+  if (k) { delete s[k]; storeSession(s); }
+}
+async function restoreSession() {
+  const s = loadSession();
+  const list = state.files.map(f => ({ id: f.id, p: s[sessionKey(f.id)] })).filter(x => x.p)
+    .sort((a, b) => a.p.active - b.p.active); // the active book goes last
+  restoring = true;
+  try {
+    for (const { id, p } of list) {
+      await openFile(id);
+      const t = state.tabs.find(t => t.id === id), f = t?.frames[p.i];
+      if (!f) continue;
+      loadFrame(t, p.i);
+      t.idx = p.i;
+      t.hold = { f, off: p.off, until: performance.now() + 6000 };
+      settle(t);
+    }
+  } finally { restoring = false; }
+}
+
+/* Hold the navigation target while chapters are still loading and changing height. */
+const HOLD_MS = 10000;
+function settle(t) {
+  const h = t.hold;
+  if (!h) return;
+  if (performance.now() > h.until) { t.hold = null; return; }
+  const top = h.off !== undefined ? rel(t, h.f.div) + h.off : h.y === null ? rel(t, h.f.div) : rel(t, h.f.iframe) + h.y * state.zoom - t.scroller.clientHeight * .3;
+  t.scroller.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
+}
+function holdAt(t, f, y = null) {
+  t.hold = { f, y, until: performance.now() + HOLD_MS };
+  settle(t);
+}
+const release = t => { if (t) t.hold = null; };
+
+/** Scroll to a chapter (or, if needed, to a search match, anchor or footnote). */
+function goto(tab, path, opts = {}) {
+  const i = ensureFrame(tab, path);
+  if (i < 0) { toast('Некорректный путь внутри EPUB', true); return; }
+  const f = tab.frames[i];
+  f.pending = (opts.mark || opts.anchor || opts.gotofn || opts.gotoref) ? opts : null;
+  if (f.failed) loadFrame(tab, i, true); else loadFrame(tab, i);
+  // A loaded chapter with a precise target: don't jump to its beginning first.
+  if (!(f.loaded && (opts.gotofn || opts.gotoref || opts.anchor))) {
+    holdAt(tab, f);
+  }
+  if (f.loaded && f.pending) applyPending(tab, i);
+}
+function applyPending(tab, i) {
+  const f = tab.frames[i], p = f.pending; f.pending = null;
+  if (!p) return;
+  if (p.mark) send(f, p.mark);
+  else if (p.anchor) send(f, { type: 'scrollto', id: p.anchor });
+  else if (p.gotoref) send(f, { type: 'gotoref', ...p.gotoref });
+  else if (p.gotofn) send(f, { type: 'gotofn', ...p.gotofn });
+}
+
+function followLink(tab, href) {
+  try {
+    const u = new URL(href);
+    const inside = resolveEpubHref(tab, tab.info.spine[tab.idx]?.path || '', href);
+    if (inside) {
+      goto(tab, inside.path, { anchor: inside.id || null });
+      return;
+    }
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      T.opener.openUrl(u.href).catch(e => toast('Failed to open link: ' + e, true));
+    }
+  } catch (e) {
+    toast('Invalid link: ' + e, true);
+  }
+}
+
+function trackScroll(t) {
+  if (t.raf) return;
+  t.raf = requestAnimationFrame(() => {
+    t.raf = 0;
+    const sr = t.scroller.getBoundingClientRect(), line = sr.top + sr.height * .3;
+    let cur = 0;
+    for (let i = 0; i < t.frames.length; i++) {
+      if (t.frames[i].div.getBoundingClientRect().top <= line) cur = i; else break;
+    }
+    t.idx = cur;
+    clearTimeout(t.saveT); t.saveT = setTimeout(() => remember(t), 300);
+    if (t === state.active) {
+      $('#chap').value = cur;
+      const max = t.scroller.scrollHeight - t.scroller.clientHeight;
+      $('#prog').style.transform = `scaleX(${max > 0 ? t.scroller.scrollTop / max : 0})`;
+    }
+  });
+}
+function scrollKey(key, shift) {
+  const t = state.active; if (!t) return;
+  release(t);
+  const h = t.scroller.clientHeight;
+  const m = { PageDown: [h * .9], PageUp: [-h * .9], ' ': [shift ? -h * .9 : h * .9], ArrowDown: [60], ArrowUp: [-60] }[key];
+  if (m) t.scroller.scrollBy({ top: m[0], behavior: 'smooth' });
+  else if (key === 'Home') t.scroller.scrollTo({ top: 0, behavior: 'smooth' });
+  else if (key === 'End') t.scroller.scrollTo({ top: t.scroller.scrollHeight, behavior: 'smooth' });
+}
+
+function activate(tab) {
+  state.active = tab;
+  state.tabs.forEach(t => t.scroller.classList.toggle('off', t !== tab));
+  $('#empty').hidden = true;
+  renderTabs(); renderBar(); renderFiles(); trackScroll(tab); pumpSoon(tab);
+}
+async function closeTab(tab, force = false) {
+  const i = state.tabs.indexOf(tab);
+  if (i < 0) return;
+  if (!force && dirtyCount(tab) && !await ask(`There are unsaved changes in “${esc(fileById(tab.id).name)}”. Close without saving?`, 'Close')) return;
+  if (!force) forget(tab.id); // only an explicit close by the user
+  clearTimeout(tab.saveT); clearTimeout(tab.idleT); clearTimeout(tab.soonT); tab.frames.forEach(f => clearTimeout(f.loadTimer)); tab.scroller.remove(); state.tabs.splice(i, 1);
+  if (state.active === tab) {
+    state.active = null;
+    const next = state.tabs[Math.min(i, state.tabs.length - 1)];
+    if (next) activate(next);
+  }
+  if (!state.tabs.length) $('#empty').hidden = false;
+  renderTabs(); renderBar(); renderFiles();
+}
+function renderTabs() {
+  $('#tabs').innerHTML = state.tabs.map(t => {
+    const f = fileById(t.id);
+    return `<div class="tab ${t === state.active ? 'active' : ''} ${t.fresh ? 'fresh' : ''}" data-id="${t.id}" title="${esc(t.info.title || f.name)}">${dirtyCount(t) ? '<span class="dot">●</span>' : ''}<span>${esc(f.name)}</span><button class="x" title="Close (Ctrl+W)">${ic('x')}</button></div>`;
+  }).join('');
+  state.tabs.forEach(t => t.fresh = false);
+}
+$('#tabs').onclick = e => {
+  const el = e.target.closest('.tab'); if (!el) return;
+  const tab = state.tabs.find(t => t.id === +el.dataset.id);
+  if (e.target.closest('.x')) closeTab(tab); else activate(tab);
+};
+$('#tabs').onauxclick = e => {
+  const el = e.target.closest('.tab');
+  if (el && e.button === 1) closeTab(state.tabs.find(t => t.id === +el.dataset.id));
+};
+function renderBar() {
+  const t = state.active, sel = $('#chap');
+  ['prev', 'next', 'chap', 'edit', 'undo', 'redo'].forEach(i => $('#' + i).disabled = !t);
+  $('#save').disabled = !t || !dirtyCount(t);
+  $('#edit').classList.toggle('on', !!t?.edit);
+  $('#bar').classList.toggle('editing', !!t?.edit);
+  $('#undo').disabled = $('#redo').disabled = !t?.edit;
+  if (!t) { sel.innerHTML = ''; $('#prog').style.transform = 'scaleX(0)'; return; }
+  sel.innerHTML = t.info.spine.map((c, i) => `<option value="${i}">${i + 1}. ${esc(c.label)}</option>`).join('');
+  sel.value = t.idx;
+}
+function refreshDirty() { renderTabs(); renderFiles(); const t = state.active; $('#save').disabled = !t || !dirtyCount(t); }
+
+$('#chap').onchange = e => { const t = state.active; goto(t, t.info.spine[+e.target.value].path); };
+$('#prev').onclick = () => step(-1);
+$('#next').onclick = () => step(1);
+function step(d) {
+  const t = state.active; if (!t) return;
+  const i = Math.min(Math.max(t.idx + d, 0), t.info.spine.length - 1);
+  goto(t, t.info.spine[i].path);
+}
+function cycleTab(d) {
+  if (state.tabs.length < 2) return;
+  const i = state.tabs.indexOf(state.active);
+  activate(state.tabs[(i + d + state.tabs.length) % state.tabs.length]);
+}
+
+/* ───────── Editing, saving, undo/redo ───────── */
+function toggleEdit() {
+  const t = state.active; if (!t) return;
+  t.edit = !t.edit;
+  t.frames.forEach(f => f.loaded && send(f, { type: 'edit', on: t.edit }));
+  renderBar();
+  toast(t.edit ? 'Edit mode is on' : 'Edit mode is off');
+}
+function editCmd(cmd) {
+  const t = state.active; if (!t || !t.edit) return;
+  const f = t.frames[t.last ?? t.idx];
+  if (f && f.loaded) send(f, { type: cmd });
+}
+const getDoc = (tab, i) => new Promise((res, rej) => {
+  const id = ++docSeq; pendingDocs.set(id, res);
+  send(tab.frames[i], { type: 'getdoc', id });
+  setTimeout(() => { if (pendingDocs.delete(id)) rej(new Error('The page did not respond')); }, 5000);
+});
+async function saveTab(tab = state.active) {
+  if (!tab) return;
+  const idxs = tab.frames.map((f, i) => f.dirty ? i : -1).filter(i => i >= 0);
+  if (!idxs.length) { toast('No changes'); return; }
+  try {
+    const items = [];
+    for (const i of idxs) items.push({ path: tab.info.spine[i].path, html: await getDoc(tab, i) });
+    await invoke('save_chapters', { id: tab.id, items, backup: isOn('#bak') && !tab.backedUp });
+    tab.backedUp = true;
+    idxs.forEach(i => tab.frames[i].dirty = false);
+    refreshDirty();
+    toast(`Chapters saved: ${idxs.length}`);
+    if ($('#q').value) schedule(0);
+  } catch (e) { toast('Failed to save: ' + e, true); }
+}
+$('#edit').onclick = toggleEdit;
+$('#save').onclick = () => saveTab();
+['undo', 'redo'].forEach(id => {
+  $('#' + id).onmousedown = e => e.preventDefault();
+  $('#' + id).onclick = () => editCmd(id);
+});
+addEventListener('beforeunload', e => { if (state.tabs.some(dirtyCount)) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ───────── Messages from pages ───────── */
+function findFrame(src) {
+  for (const t of state.tabs) for (let i = 0; i < t.frames.length; i++) if (t.frames[i].iframe.contentWindow === src) return { t, i, f: t.frames[i] };
+  return null;
+}
+addEventListener('message', e => {
+  const d = e.data || {};
+  const r = findFrame(e.source); if (!r) return;
+  const { t, i, f } = r;
+  // The iframe WindowProxy survives navigation. The load sequence rejects messages
+  // that were posted by the document which occupied that frame before the reload.
+  if (Number(d.__load) !== Number(f.loadSeq)) return;
+  switch (d.type) {
+    case 'ready':
+      clearTimeout(f.loadTimer);
+      f.loaded = true; f.shown = true; f.failed = false; f.div.classList.remove('failed');
+      f.div.classList.add('loaded'); pumpSoon(t);
+      send(f, { type: 'clear-mark' });
+      send(f, { type: 'theme', dark: state.dark });
+      if (t.edit) send(f, { type: 'edit', on: true });
+      if (f.pending) applyPending(t, i);
+      if (f.noteQ?.length) {
+        const queued = f.noteQ.splice(0);
+        for (const m of queued) {
+          if (t.frames[m.to]?.loadSeq === m.toLoad) send(f, m);
+        }
+      }
+      break;
+    case 'height': {
+      const h = Number(d.h);
+      if (Number.isFinite(h) && h > 0) {
+        f.iframe.style.height = Math.min(20000000, Math.max(40, Math.ceil(h))) + 'px';
+        f.div.classList.add('loaded');
+        if (!f.shown) { f.shown = true; pumpSoon(t); }
+        settle(t);
+      }
+      break;
+    }
+    case 'userinput': release(t); break;
+    case 'markpos': {
+      if (Number.isFinite(Number(d.y))) holdAt(t, f, Number(d.y));
+      break;
+    }
+    case 'dirty': t.last = i; if (!f.dirty) { f.dirty = true; refreshDirty(); } break;
+    case 'focus': t.last = i; break;
+    case 'doc': { const cb = pendingDocs.get(d.id); pendingDocs.delete(d.id); cb && cb(d.html); break; }
+    case 'link': followLink(t, d.href); break;
+    case 'key': onKey(d.key, d.shift); break;
+    case 'scrollkey': scrollKey(d.key, d.shift); break;
+    case 'getnote': {
+      const targetPath = normalizeBookPath(d.file);
+      const idx = ensureFrame(t, targetPath);
+      if (idx < 0 || !d.id) break;
+      const target = t.frames[idx];
+      const msg = { type: 'getnote', id: d.id, req: d.req, to: i, toLoad: f.loadSeq };
+      if (target.loaded) send(target, msg);
+      else {
+        if (target.failed) loadFrame(t, idx, true); else loadFrame(t, idx);
+        target.noteQ = (target.noteQ || []).filter(m => m.to !== i || m.toLoad !== f.loadSeq);
+        target.noteQ.push(msg);
+      }
+      break;
+    }
+    case 'note': {
+      const to = t.frames[d.to];
+      if (to && Number(to.loadSeq) === Number(d.toLoad))
+        send(to, { type: 'notedata', req: d.req, text: d.text });
+      break;
+    }
+    case 'findref': findRef(t, i, d.ids).catch(() => toast('Не удалось найти исходную ссылку', true)); break;
+    case 'footnote': {
+      const fromPath = d.fromFile || t.info.spine[i]?.path || '';
+      const targetPath = normalizeBookPath(d.file);
+      const idx = ensureFrame(t, targetPath);
+      if (idx < 0 || !d.id) { toast('Некорректная ссылка на сноску', true); break; }
+      // Same-chapter links are deliberately routed through the same path as cross-chapter links.
+      // No iframe opens/closes here; an existing frame is reused.
+      goto(t, t.info.spine[idx].path, {
+        gotofn: { id: d.id, fromFile: fromPath, fromRef: d.fromRef },
+      });
+      break;
+    }
+    case 'footnote-back': {
+      const targetPath = normalizeBookPath(d.file);
+      const idx = ensureFrame(t, targetPath);
+      if (idx < 0 || !d.ref) { toast('Не удалось определить место возврата', true); break; }
+      goto(t, t.info.spine[idx].path, { gotofn: { id: d.ref, markRef: true } });
+      break;
+    }
+    case 'target-missing':
+      toast('В EPUB не найден элемент сноски' + (d.id ? `: ${d.id}` : ''), true);
+      break;
+    case 'reference-missing':
+      toast('Не удалось однозначно найти исходную ссылку-сноску; подсветка абзаца не выполнялась.', true);
+      break;
+    case 'highlight-missing':
+      toast('Совпадение найдено, но его текст не совпал с отображаемой главой. Проверьте обновление epub.rs.', true);
+      break;
+    case 'highlight-error':
+      toast('Ошибка подсветки: ' + (d.message || 'неизвестная ошибка'), true);
+      break;
+    case 'highlight-unsupported':
+      toast('Подсветка требует более новой версии WebView2', true);
+      break;
+  }
+});
+
+/* ───────── Keyboard shortcuts ───────── */
+function onKey(key, shift) {
+  const k = key.length === 1 ? key.toLowerCase() : key;
+  if (k === 'w' && state.active) closeTab(state.active);
+  else if (k === 'Tab') cycleTab(shift ? -1 : 1);
+  else if (k === 'p') { $('#filter').focus(); $('#filter').select(); }
+  else if (k === 'o') pickDir();
+  else if (k === 'f') { $('#q').focus(); $('#q').select(); }
+  else if (k === 's') saveTab();
+  else if (k === 'e') toggleEdit();
+}
+addEventListener('keydown', e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  const mod = e.ctrlKey || e.metaKey, k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (mod && !typing && (k === 'z' || k === 'y')) {
+    e.preventDefault(); editCmd(k === 'y' || e.shiftKey ? 'redo' : 'undo'); return;
+  }
+  if (mod && /^(w|Tab|p|o|f|s|e)$/i.test(e.key)) { e.preventDefault(); onKey(e.key, e.shiftKey); return; }
+  if (!mod && !typing && !e.altKey && /^(PageDown|PageUp| |ArrowDown|ArrowUp|Home|End)$/.test(e.key) && e.target.tagName !== 'BUTTON') {
+    e.preventDefault(); scrollKey(e.key, e.shiftKey);
+  }
+});
+
+/* ───────── Search ───────── */
+function query() {
+  return {
+    pattern: $('#q').value,
+    replacement: repOn ? $('#r').value : null,
+    caseInsensitive: !$('#tCase').classList.contains('on'),
+    literal: !$('#tRe').classList.contains('on'),
+    wholeWord: $('#tWord').classList.contains('on'),
+  };
+}
+function clearSearchHighlights() {
+  // Search marks belong to the exact query that produced them. Clear every
+  // loaded chapter immediately when the query/flags/filter change.
+  for (const tab of state.tabs) {
+    for (const frame of tab.frames) {
+      if (frame.pending?.mark) frame.pending = null;
+      if (frame.loaded) send(frame, { type: 'clear-mark' });
+    }
+  }
+}
+
+function schedule(ms = 250) {
+  clearTimeout(timer);
+  const token = ++gen;           // invalidate batches from the previous query now
+  S = freshSearch();             // stale results must not remain clickable
+  const pendingQuery = query();
+  S.finished = !pendingQuery.pattern || !state.files.length;
+  S.total = visibleFiles().length;
+  clearSearchHighlights();
+  renderResults(); renderFiles(); renderStatus();
+  timer = setTimeout(() => runSearch(token), ms);
+}
+
+async function runSearch(searchGen = gen) {
+  const q = query();
+  if (searchGen !== gen) return;
+  if (!q.pattern || !state.files.length) {
+    // An empty run updates the backend generation and cancels an older search
+    // thread without scanning the library.
+    try {
+      await invoke('start_search', {
+        query: { pattern: '__epub_search_cancel__', replacement: null, caseInsensitive: true, literal: true, wholeWord: false },
+        ids: [], gen: searchGen
+      });
+    }
+    catch (e) { /* no visible search is active; stale generations are ignored */ }
+    renderResults(); renderStatus(); renderFiles();
+    return;
+  }
+  S.finished = false;
+  const ids = visibleFiles().map(f => f.id);
+  S.total = ids.length;
+  try {
+    await invoke('start_search', { query: q, ids, gen: searchGen });
+  } catch (e) {
+    if (searchGen === gen) { S.err = String(e); S.finished = true; }
+  }
+  if (searchGen === gen) dirty();
+}
+['q', 'r'].forEach(i => $('#' + i).addEventListener('input', () => schedule()));
+['tCase', 'tRe', 'tWord'].forEach(i => $('#' + i).onclick = () => { $('#' + i).classList.toggle('on'); schedule(0); });
+$('#repToggle').onclick = () => {
+  repOn = !repOn; $('#repRow').hidden = !repOn;
+  $('#repToggle').classList.toggle('open', repOn);
+  if (repOn) $('#r').focus();
+  schedule(0);
+};
+
+T.event.listen('search-batch', ({ payload: p }) => {
+  if (p.gen !== gen) return;
+  S.done = Math.max(S.done, p.done); S.total = p.total;
+  if (p.error) {
+    S.errors++;
+    if (!S.firstError) S.firstError = `${fileById(p.fileId)?.name || 'EPUB'}: ${p.error}`;
+  }
+  if (p.hits.length) {
+    S.results.set(p.fileId, p.hits); S.hits += p.hits.length;
+    if (!S.autoOpened) { S.open.add(p.fileId); S.autoOpened = true; }
+  }
+  dirty();
+});
+T.event.listen('search-done', ({ payload: p }) => { if (p.gen === gen) { S.finished = true; dirty(); } });
+
+function dirty() {
+  if (paint) return;
+  paint = setTimeout(() => { paint = 0; renderResults(); renderFiles(); renderStatus(); }, 120);
+}
+function renderStatus() {
+  const el = $('#status');
+  $('#busy').classList.toggle('on', !S.finished && !S.err);
+  el.className = S.err ? 'err' : '';
+  el.title = S.firstError || '';
+  if (S.err) { el.textContent = S.err; return; }
+  if (!$('#q').value) { el.textContent = ''; return; }
+  el.textContent = `${S.finished ? 'Done' : `Files ${S.done}/${S.total}`} · ${S.hits} matches in ${S.results.size} files` + (S.errors ? ` · errors: ${S.errors}` : '');
+}
+
+function hitRow(h, id, i) {
+  const mid = h.replacement == null
+    ? `<mark>${esc(h.matched)}</mark>`
+    : `<del>${esc(h.matched)}</del><ins>${esc(h.replacement)}</ins>`;
+  const ch = h.chapter.split('/').pop();
+  return `<div class="hit" data-f="${id}" data-i="${i}"><span class="ch" title="${esc(h.chapter)}">${esc(ch)}</span><span class="ctx">${esc(h.before)}${mid}${esc(h.after)}</span></div>`;
+}
+function renderResults() {
+  const box = $('#results'), top = box.scrollTop;
+  if (!S.results.size) {
+    box.innerHTML = S.finished && $('#q').value && !S.err ? '<div class="none">No matches found</div>'
+      : (!$('#q').value ? '<div class="none">Enter a query — all files in the list on the left are searched as you type.</div>' : '');
+    return;
+  }
+  const ids = [...S.results.keys()].sort((a, b) => fileById(a).rel.localeCompare(fileById(b).rel));
+  box.innerHTML = ids.map(id => {
+    const hits = S.results.get(id), open = S.open.has(id), lim = S.limit.get(id) || 300;
+    let html = `<div class="grp" data-id="${id}"><div class="gh"><span class="chev ${open ? 'open' : ''}">${ic('chevron-right')}</span><input type="checkbox" class="ck" ${S.off.has(id) ? '' : 'checked'} title="Include in replacement"><span class="gn">${esc(fileById(id).name)}</span><span class="badge">${hits.length}</span></div>`;
+    if (open) {
+      html += hits.slice(0, lim).map((h, i) => hitRow(h, id, i)).join('');
+      if (hits.length > lim) html += `<button class="more" data-id="${id}">Show more (${hits.length - lim})</button>`;
+    }
+    return html + '</div>';
+  }).join('');
+  box.scrollTop = top;
+}
+$('#results').onclick = e => {
+  const grp = e.target.closest('.grp'); if (!grp) return;
+  const id = +grp.dataset.id;
+  if (e.target.closest('.more')) { S.limit.set(id, (S.limit.get(id) || 300) + 500); renderResults(); return; }
+  if (e.target.classList.contains('ck')) { e.target.checked ? S.off.delete(id) : S.off.add(id); return; }
+  const hit = e.target.closest('.hit');
+  if (hit) {
+    const h = S.results.get(id)[+hit.dataset.i];
+    openFile(id, { chapter: h.chapter, mark: { type: 'mark', searchGen: gen, startUtf16: h.startUtf16, endUtf16: h.endUtf16, text: h.matched, occ: h.occ, before: h.before, after: h.after } });
+    return;
+  }
+  if (e.target.closest('.gh')) { S.open.has(id) ? S.open.delete(id) : S.open.add(id); renderResults(); }
+};
+
+/* ───────── Replace across files ───────── */
+$('#doRep').onclick = async () => {
+  if (!repOn) return;
+  const ids = [...S.results.keys()].filter(id => !S.off.has(id));
+  if (!ids.length) { toast('No selected files contain matches'); return; }
+  if (ids.some(id => { const t = state.tabs.find(t => t.id === id); return t && dirtyCount(t); })) {
+    toast('Save changes in open tabs first', true); return;
+  }
+  const n = ids.reduce((s, id) => s + S.results.get(id).length, 0);
+  const ok = await ask(`Replace <b>${n}</b> matches in <b>${ids.length}</b> files?<br><br>All matches in each selected file will be replaced, and the file will be overwritten${isOn('#bak') ? ' (a .bak backup will be created alongside it)' : ' <b>without a backup</b>'}.`, 'Replace');
+  if (!ok) return;
+  try {
+    const res = await invoke('replace_files', { query: query(), ids, backup: isOn('#bak') });
+    const good = res.filter(r => !r.error), bad = res.filter(r => r.error);
+    toast(`Replaced ${good.reduce((s, r) => s + r.count, 0)} matches in ${good.filter(r => r.count).length} files` + (bad.length ? `, errors: ${bad.length} (${bad[0].error})` : ''), bad.length > 0);
+    state.tabs.filter(t => ids.includes(t.id)).forEach(t => {
+      t.ver++;
+      t.frames.forEach((f, i) => { f.pre = false; if (f.started) reloadFrame(t, i); });
+    });
+    schedule(0);
+  } catch (e) { toast(String(e), true); }
+};
+
+/* ───────── Panel height ───────── */
+$('#grip').onpointerdown = e => {
+  e.preventDefault(); $('#grip').setPointerCapture(e.pointerId);
+  const move = ev => document.documentElement.style.setProperty('--ph', Math.min(innerHeight - 200, Math.max(90, innerHeight - ev.clientY)) + 'px');
+  const up = () => { $('#grip').removeEventListener('pointermove', move); $('#grip').removeEventListener('pointerup', up); };
+  $('#grip').addEventListener('pointermove', move); $('#grip').addEventListener('pointerup', up);
+};
+
+document.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    e.stopPropagation();
+}, true);
+
+/* ───────── Drag & drop (.epub файлы и папки) ───────── */
+function setupDragDrop() {
+  const wv = T.webviewWindow?.getCurrentWebviewWindow?.();
+  if (!wv?.onDragDropEvent) return;
+  wv.onDragDropEvent(async (ev) => {
+    if (ev.payload?.type !== 'drop') return;
+    const paths = ev.payload.paths || [];
+    if (!paths.length) return;
+    await openDropped(paths);
+  });
+}
+
+/* ───────── Initialization ───────── */
+(async function init() {
+  hydrate(); applyTheme(); applyZoom(); renderBar();
+  setupDragDrop();
+  const dir = (await invoke('initial_dir')) || localStorage.getItem('dir');
+  if (dir) loadDir(dir);
+})();
+</script>
+</body>
+</html>
