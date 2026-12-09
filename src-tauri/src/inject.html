@@ -1,0 +1,977 @@
+<style data-es="1">
+html{overflow:hidden}
+:where(body){max-width:48rem;margin-inline:auto;padding:1.5rem 1.25rem 3rem}
+html.__dark{filter:invert(1) hue-rotate(180deg);background:#ebe7e3}
+html.__dark img,html.__dark video{filter:invert(1) hue-rotate(180deg)}
+/* Search highlighting is paint-only: no DOM wrappers, no text reflow, no changed EPUB markup. */
+::highlight(epub-search-hit){background:#ffe27a;color:#171717}
+::highlight(epub-search-current){background:#ff9f43;color:#171717;text-decoration:underline 2px solid #e8590c}
+::highlight(epub-footnote-return){background:#ff9f43;color:#171717;text-decoration:underline 2px solid #e8590c}
+/* Compatibility cleanup for legacy highlight wrappers. */
+mark.__hit{background:#ffe27a;color:inherit;border-radius:2px}
+mark.__cur{background:#ff9f43;outline:2px solid #e8590c;animation:__pulse .9s ease-out 2}
+@keyframes __pulse{0%{box-shadow:0 0 0 0 rgba(232,89,12,.65)}100%{box-shadow:0 0 0 16px rgba(232,89,12,0)}}
+body[contenteditable=true]{outline:none;caret-color:#33449c}
+::selection{background:#c7d0ff}
+a[data-es-fn]{cursor:help;text-decoration:none}
+a[data-es-fn]:hover{background-color:#ffe27a;border-radius:2px}
+[data-es-num]{cursor:default}
+.__footnote-number{display:inline;white-space:pre;font-weight:600}
+.__from{background:#ff9f43!important;outline:2px solid #e8590c;border-radius:2px;padding:0 .15em;animation:__pulse .9s ease-out 3}
+</style>
+<script data-es="1">//<![CDATA[
+(function(){
+  'use strict';
+
+  // Each iframe load gets its own generation. Messages from a previous document
+  // can therefore never complete requests made by the new document.
+  var DOC_LOAD = new URLSearchParams(location.search).get('__load') || '0';
+  var post = function(m){
+    m.__load = DOC_LOAD;
+    parent.postMessage(m, '*');
+  };
+
+  var editing = false, lastH = -1;
+  var fnProcessed = false, tipEl = null;
+  var refSeq = 0, noteTargets = [];
+  var hoverReq = 0, hoverLink = null, hoverDelay = 0, hoverTimeout = 0;
+  var fromTimer = 0, returnOverlays = [];
+
+  var pageUrl = new URL(location.href);
+  var bookMatch = pageUrl.pathname.match(/^\/(\d+)(?:\/|$)/);
+  var bookId = bookMatch ? bookMatch[1] : '';
+  var localPath = '';
+  if (bookId) {
+    var encodedLocal = pageUrl.pathname.slice(('/' + bookId + '/').length);
+    try { localPath = decodeURIComponent(encodedLocal); }
+    catch(e) { localPath = encodedLocal; }
+  }
+
+  function docH(){ return Math.ceil(document.documentElement.getBoundingClientRect().height); }
+  function report(){
+    var h = docH();
+    if (h !== lastH && isFinite(h) && h > 0) {
+      lastH = h;
+      post({type:'height', h:h});
+    }
+    retrack();
+  }
+  if (window.ResizeObserver) new ResizeObserver(report).observe(document.documentElement);
+
+  function removeTip(){
+    if (tipEl) { tipEl.remove(); tipEl = null; }
+  }
+  function cancelHover(){
+    clearTimeout(hoverDelay); clearTimeout(hoverTimeout);
+    hoverDelay = hoverTimeout = 0;
+    hoverReq++;
+    hoverLink = null;
+    removeTip();
+  }
+
+  // Paint-only search highlighting. Never wrap or replace EPUB text nodes:
+  // DOM structure and iframe height therefore remain unchanged while searching.
+  var searchOverlays = [], curRange = null, curMarkAt = 0, markTrack = false;
+  function clearMarks(){
+    curRange = null; markTrack = false;
+    try {
+      if (window.CSS && CSS.highlights) {
+        CSS.highlights.delete('epub-search-hit');
+        CSS.highlights.delete('epub-search-current');
+      }
+    } catch(e) {}
+    searchOverlays.forEach(function(el){ if (el && el.parentNode) el.parentNode.removeChild(el); });
+    searchOverlays = [];
+  }
+
+  // ---- Search projection (must stay identical to build_flat_doc in epub.rs) ----
+  // Text nodes are concatenated; one virtual LF is inserted wherever block-level
+  // markup or <br> lies between two text nodes. One linear DOM pass, no Range cloning.
+  var SKIP_NAMES = /^(script|style|title|noscript|template)$/;
+  var BLOCK_NAMES = /^(address|article|aside|blockquote|body|caption|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)$/;
+  function elName(el){ return String(el.localName || el.tagName || '').toLowerCase(); }
+
+  function collectTextNodes(root){
+    var nodes = [], brk = [], pending = false, up = [], node = root.firstChild, name, parent, block;
+    for (;;) {
+      if (!node) {
+        if (!up.length) break;
+        parent = up.pop();
+        if (BLOCK_NAMES.test(elName(parent))) pending = true;   // closing tag
+        node = parent.nextSibling;
+        continue;
+      }
+      if (node.nodeType === 3) {
+        if (node.nodeValue) { nodes.push(node); brk.push(pending); pending = false; }
+      } else if (node.nodeType === 1) {
+        name = elName(node);
+        // Viewer-injected nodes and non-rendered areas do not exist in the text Rust searches.
+        if (!SKIP_NAMES.test(name) && !node.hasAttribute('data-es') && !node.hasAttribute('data-es-fn-back')) {
+          block = BLOCK_NAMES.test(name);
+          if (block || name === 'br') pending = true;
+          if (node.firstChild) { up.push(node); node = node.firstChild; continue; }
+          if (block) pending = true;
+        }
+      }
+      node = node.nextSibling;
+    }
+    return {nodes:nodes, brk:brk};
+  }
+
+  function buildSearchTextIndex(){
+    var src = collectTextNodes(document.documentElement || document.body);
+    var nodes = src.nodes, brk = src.brk, chunks = [], text = '', pendingBreak = false;
+    for (var i = 0; i < nodes.length; i++) {
+      if (brk[i]) pendingBreak = true;
+      var value = nodes[i].nodeValue.replace(/\r\n?/g, '\n');
+      var nextBreak = i + 1 < nodes.length && brk[i + 1];
+      // Whitespace-only indentation next to a block boundary collapses into the single LF.
+      if (!value.trim() && (pendingBreak || nextBreak)) {
+        if (nextBreak) pendingBreak = true;
+        continue;
+      }
+      if (pendingBreak && text.length && text.charAt(text.length - 1) !== '\n') text += '\n';
+      pendingBreak = false;
+      var start = text.length;
+      text += value;
+      chunks.push({node:nodes[i], start:start, end:text.length, length:value.length});
+    }
+    return {text:text, chunks:chunks};
+  }
+
+  // Last chunk whose start <= offset (binary search).
+  function findChunk(a, offset){
+    var lo = 0, hi = a.length - 1, r = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (a[mid].start <= offset) { r = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return r;
+  }
+  function pointAt(index, offset, isEnd){
+    var a = index.chunks, i;
+    if (!a.length || offset < 0 || offset > index.text.length) return null;
+    if (!isEnd) {
+      i = findChunk(a, offset);
+      if (i < 0) return {node:a[0].node, offset:0};
+      if (offset < a[i].end) return {node:a[i].node, offset:offset - a[i].start};
+      return {node:a[i].node, offset:a[i].length};        // virtual LF / end of text
+    }
+    i = findChunk(a, offset - 1);
+    if (i < 0) return {node:a[0].node, offset:0};
+    if (offset <= a[i].end) return {node:a[i].node, offset:offset - a[i].start};
+    return i + 1 < a.length ? {node:a[i + 1].node, offset:0} : {node:a[i].node, offset:a[i].length};
+  }
+  function makeRange(index, start, end){
+    var a = pointAt(index, start, false), b = pointAt(index, end, true);
+    if (!a || !b) return null;
+    try {
+      var r = document.createRange();
+      r.setStart(a.node, a.offset);
+      r.setEnd(b.node, b.offset);
+      return r.collapsed ? null : r;
+    } catch(e) { return null; }
+  }
+
+  // ---- Verifying / locating a match ----
+  // Rust sends the first/last chars of the match (all of it when short), not megabytes.
+  function matchesProbe(index, start, end, m){
+    var t = index.text, head = m.head || '', tail = m.tail || '';
+    if (!(start >= 0 && end > start && end <= t.length)) return false;
+    if (head && t.slice(start, start + head.length) !== head) return false;
+    if (tail && t.slice(end - tail.length, end) !== tail) return false;
+    if (!tail && head && head.length !== end - start) return false;
+    return true;
+  }
+  function commonSuffixLength(a, b){
+    var i = a.length - 1, j = b.length - 1, n = 0;
+    while (i >= 0 && j >= 0 && a.charAt(i) === b.charAt(j)) { i--; j--; n++; }
+    return n;
+  }
+  function commonPrefixLength(a, b){
+    var n = 0, lim = Math.min(a.length, b.length);
+    while (n < lim && a.charAt(n) === b.charAt(n)) n++;
+    return n;
+  }
+  // Whitespace / zero-width characters are ignored when re-locating a match, so a different
+  // number of line breaks between Rust's and the browser's projection cannot hide a hit.
+  var WS_RE = /[\s\u200b-\u200d\u00ad\ufeff]/;
+  function compactText(str){
+    var out = [], map = [];
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charAt(i);
+      if (WS_RE.test(ch)) continue;
+      out.push(ch); map.push(i);
+    }
+    return {s:out.join(''), map:map};
+  }
+  function fallbackMatchRange(index, m, startHint, lenHint){
+    var head = compactText(String(m.head || '')).s;
+    if (!head) return null;
+    var tail = m.tail ? compactText(String(m.tail)).s : '';
+    var ic = compactText(index.text), cs = ic.s, map = ic.map;
+    var eb = compactText(String(m.before || '')).s, ea = compactText(String(m.after || '')).s;
+    var best = null, bestScore = -1, bestDist = Infinity, from = 0, found, guard = 0;
+    while ((found = cs.indexOf(head, from)) >= 0 && guard++ < 200000) {
+      from = found + 1;
+      var endC = found + head.length;
+      if (tail) {
+        var target = map[found] + (Number(lenHint) || 0), bestT = -1, bestTd = Infinity;
+        var k = cs.indexOf(tail, endC), tries = 0;
+        while (k >= 0 && tries++ < 64) {
+          var dd = Math.abs(map[k + tail.length - 1] + 1 - target);
+          if (dd < bestTd) { bestTd = dd; bestT = k; }
+          if (map[k] > target + 4096) break;
+          k = cs.indexOf(tail, k + 1);
+        }
+        if (bestT < 0) continue;
+        endC = bestT + tail.length;
+      }
+      var score = commonSuffixLength(cs.slice(Math.max(0, found - eb.length), found), eb) +
+                  commonPrefixLength(cs.slice(endC, endC + ea.length), ea);
+      var dist = Math.abs(map[found] - (Number(startHint) || 0));
+      if (score > bestScore || (score === bestScore && dist < bestDist)) {
+        bestScore = score; bestDist = dist;
+        best = {start:map[found], end:map[endC - 1] + 1};
+      }
+    }
+    return best;
+  }
+  // Constant shift between Rust offsets and this DOM (e.g. head whitespace in text/html mode).
+  // Returns null when even the shifted offsets do not verify: then nothing but the exact hit is painted.
+  function resolveDelta(index, probes){
+    if (!probes || !probes.length) return null;
+    function ok(delta){
+      return probes.every(function(p){ return matchesProbe(index, p.startUtf16 + delta, p.endUtf16 + delta, p); });
+    }
+    if (ok(0)) return 0;
+    var p0 = probes[0];
+    var fb = fallbackMatchRange(index, p0, p0.startUtf16, p0.endUtf16 - p0.startUtf16);
+    if (fb) { var dl = fb.start - p0.startUtf16; if (ok(dl)) return dl; }
+    return null;
+  }
+  function rangesFor(index, flat, delta, skipS, skipE){
+    var out = [];
+    if (!flat) return out;
+    for (var i = 0; i + 1 < flat.length && out.length < 4000; i += 2) {
+      var s = flat[i] + delta, e = flat[i + 1] + delta;
+      if (s === skipS && e === skipE) continue;
+      if (!(s >= 0 && e > s && e <= index.text.length)) continue;
+      var r = makeRange(index, s, e);
+      if (r) out.push(r);
+    }
+    return out;
+  }
+
+  // ---- Painting (paint-only: no DOM wrappers, no reflow) ----
+  function overlayRects(range, css, budget){
+    var rects = range.getClientRects(), made = 0;
+    for (var i = 0; i < rects.length && made < budget; i++) {
+      var r = rects[i];
+      if (!(r.width > 0 && r.height > 0)) continue;
+      var o = document.createElement('span');
+      o.setAttribute('data-es', 'search-overlay');
+      o.style.cssText = 'position:fixed;z-index:2147483645;pointer-events:none;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;' + css;
+      document.body.appendChild(o);
+      searchOverlays.push(o);
+      made++;
+    }
+    return made;
+  }
+  function paintHighlights(current, others){
+    if (window.CSS && CSS.highlights && window.Highlight) {
+      try {
+        if (others && others.length) {
+          var hl = new Highlight();
+          for (var i = 0; i < others.length; i++) hl.add(others[i]);
+          CSS.highlights.set('epub-search-hit', hl);
+        }
+        if (current) {
+          var cur = new Highlight(current);
+          cur.priority = 1;
+          CSS.highlights.set('epub-search-current', cur);
+        }
+        return true;
+      } catch(e) {}
+    }
+    // Older WebView2 without the Custom Highlight API: fixed overlays.
+    var shown = 0;
+    (others || []).slice(0, 300).forEach(function(r){
+      shown += overlayRects(r, 'background:rgba(255,226,122,.4);', 400 - shown);
+    });
+    if (current) shown += overlayRects(current, 'background:rgba(255,159,67,.34);outline:1px solid rgba(232,89,12,.72);border-radius:1px;', 800);
+    return shown > 0;
+  }
+  function rangeTop(range){
+    try {
+      var rects = range.getClientRects();
+      for (var i = 0; i < rects.length; i++) if (rects[i].height > 0) return rects[i].top;
+      var c = range.startContainer, el = c && (c.nodeType === 1 ? c : c.parentElement);
+      if (el) { var r = el.getBoundingClientRect(); if (r.height > 0) return r.top; }
+    } catch(e) {}
+    return null;
+  }
+  // Fonts/images finishing later shift the layout: keep re-reporting the target for a while.
+  function retrack(){
+    if (!markTrack || !curRange || Date.now() - curMarkAt > 8000) return;
+    var y = rangeTop(curRange);
+    if (y !== null) post({type:'markpos', y:y});
+  }
+
+  function mark(d){
+    clearMarks(); cancelHover();
+    var index;
+    try { index = buildSearchTextIndex(); }
+    catch(e) { post({type:'highlight-error', message:String(e)}); return; }
+    var start = Number(d.startUtf16), end = Number(d.endUtf16);
+    if (!matchesProbe(index, start, end, d)) {
+      var fb = fallbackMatchRange(index, d, start, end - start);
+      if (!fb) { post({type:'highlight-missing'}); return; }
+      start = fb.start; end = fb.end;
+    }
+    var range = makeRange(index, start, end);
+    var y = range ? rangeTop(range) : null;
+    if (!range || y === null) { post({type:'highlight-missing'}); return; }
+    var others = [], od = resolveDelta(index, d.probes);
+    if (od !== null) others = rangesFor(index, d.all, od, start, end);
+    try { paintHighlights(range, others); }
+    catch(e) { post({type:'highlight-error', message:String(e)}); }
+    curRange = range; curMarkAt = Date.now(); markTrack = true;
+    post({type:'markpos', y:y});
+  }
+  // Paint every match of this chapter (no scrolling) - only if offsets verify against the DOM.
+  function markAll(d){
+    clearMarks();
+    if (editing || !d.all || !d.all.length) return;
+    var index;
+    try { index = buildSearchTextIndex(); } catch(e) { return; }
+    var delta = resolveDelta(index, d.probes);
+    if (delta === null) return;
+    try { paintHighlights(null, rangesFor(index, d.all, delta, -1, -1)); } catch(e) {}
+  }
+
+  // ---------- Stable EPUB paths and footnotes ----------
+  function decodePath(path){
+    try { return decodeURIComponent(path); }
+    catch(e) { return path; }
+  }
+  function resolveBookHref(href){
+    if (!href || !bookId) return null;
+    try {
+      var u = new URL(href, pageUrl.href);
+      // A footnote must stay inside the currently opened EPUB, not merely share a filename.
+      if (u.protocol !== pageUrl.protocol || u.host !== pageUrl.host) return null;
+      var m = u.pathname.match(/^\/(\d+)\/(.*)$/);
+      if (!m || m[1] !== bookId) return null;
+      var id = u.hash ? decodePath(u.hash.slice(1)) : '';
+      return { file: decodePath(m[2]), id: id };
+    } catch(e) { return null; }
+  }
+
+  var STAR_RE = /^[\\*＊✻✳\uFE61†‡]+\s*\d*\s*$/;
+  var NUMBER_RE = /^(?:\[\s*\d+\s*\]|\(\s*\d+\s*\)|\{\s*\d+\s*\}|\d+[.)]?)$/;
+
+  function isReferenceMarkerDestination(target){
+    if (!target || target.nodeType !== 1) return false;
+    var marker = target.matches && target.matches('a[href]') ? target :
+      (target.querySelector ? target.querySelector('a[href]') : null);
+    if (!marker) return false;
+    var markerText = (marker.textContent || '').replace(/\u00a0/g, ' ').trim();
+    if (!STAR_RE.test(markerText) && !NUMBER_RE.test(markerText)) return false;
+    var block = marker.closest('p,li,dd,blockquote');
+    if (!block) return false;
+    try {
+      var r = document.createRange();
+      r.selectNodeContents(block);
+      r.setEndBefore(marker);
+      var before = r.toString().replace(/\u00a0/g, ' ')
+        .replace(/[\s\d.,;:!?()[\]{}*＊✻✳\uFE61†‡↩]+/g, '');
+      // A marker after prose is a backlink/reference destination, not a note.
+      return before.length > 0;
+    } catch(e) { return false; }
+  }
+
+  function isNoteMarker(a, parsed){
+    if (!parsed || !parsed.id) return false;
+    var txt = (a.textContent || '').replace(/\u00a0/g, ' ').trim();
+    var type = (a.getAttribute('epub:type') || '') + ' ' + (a.getAttribute('role') || '');
+    var explicit = /(^|\s)(noteref|doc-noteref)(\s|$)/i.test(type);
+    if (/(^|\s)(backlink|doc-backlink)(\s|$)/i.test(type)) return false;
+    if (/^(?:_?ftnref|_?fnref|footnote[-_]?ref|fn[-_]?ref|ref[-_]?fn)/i.test(parsed.id)) return false;
+    if (parsed.file === localPath && isReferenceMarkerDestination(findTarget(parsed.id))) return false;
+    var noteLikeId = /^(?:_?ftn|_?fn)[-_]?\d|^(?:footnote|endnote|note)[-_]?\d/i.test(parsed.id);
+    return explicit || STAR_RE.test(txt) || (NUMBER_RE.test(txt) && (noteLikeId || !!a.closest('sup')));
+  }
+
+  function findTarget(id){
+    if (!id) return null;
+    return document.getElementById(id) || document.getElementsByName(id)[0] || null;
+  }
+  function noteBlock(el){
+    return el && el.closest ? el.closest('[data-es-num]') : null;
+  }
+  function hasNoteBodyText(block){
+    if (!block) return false;
+    var text = (block.textContent || '').replace(/\u00a0/g, ' ').trim();
+    text = text.replace(/^[\\*＊✻✳\uFE61†‡]+\s*/, '');
+    text = text.replace(/^(?:\[\s*\d+\s*\]|\(\s*\d+\s*\)|\{\s*\d+\s*\}|\d+[.)]?)\s*/, '');
+    text = text.replace(/[↩\s\d.,;:!?()[\]{}*＊✻✳\uFE61†‡]+/g, '');
+    return text.length > 0;
+  }
+  function targetAtBlockStart(target, block){
+    if (!target || !block || target === block) return true;
+    try {
+      var r = document.createRange();
+      r.selectNodeContents(block);
+      r.setEndBefore(target);
+      var before = r.toString().replace(/\u00a0/g, ' ')
+        .replace(/[\s\d.,;:!?()[\]{}*＊✻✳\uFE61†‡↩]+/g, '');
+      return before.length === 0;
+    } catch(e) { return false; }
+  }
+  function noteIdentity(el){
+    if (!el || el.nodeType !== 1) return false;
+    var identity = String(el.id || '') + ' ' +
+      (typeof el.className === 'string' ? el.className : '') + ' ' +
+      (el.getAttribute('epub:type') || '') + ' ' + (el.getAttribute('role') || '');
+    return /(^|[-_\s])(footnote|endnote|rearnote|ftn|fn|note)([-_\s]|\d|$)/i.test(identity);
+  }
+  function blockForTarget(el){
+    if (!el || el.nodeType !== 1) return null;
+    var cur = el;
+    while (cur && cur !== document.body && cur.nodeType === 1) {
+      // Semantic/identity hints are valid only on real block containers.
+      // An inline <a id="fn1"> is just an anchor, never a numbered line itself.
+      if (cur.matches && cur.matches('li,dd,p,aside,blockquote,section,div') && isTypedNote(cur) && hasNoteBodyText(cur)) return cur;
+      if (cur.matches && cur.matches('section,div') && noteIdentity(cur) && hasNoteBodyText(cur)) {
+        var identityChildren = cur.querySelectorAll('li,dd,p,aside,blockquote');
+        if (identityChildren.length === 1) {
+          var identityChild = identityChildren[0];
+          if (cur === el || (identityChild.contains(el) && targetAtBlockStart(el, identityChild))) return identityChild;
+        }
+        if (identityChildren.length === 0 && cur === el) return cur;
+        // A named container with several paragraphs is ambiguous unless the
+        // actual target sits inside one of those paragraphs (handled below).
+      }
+      if (cur.matches && cur.matches('li,dd,p,aside,blockquote')) {
+        // Only a target at the beginning of a non-empty paragraph/list item
+        // can identify that whole block as a footnote. An ID in the middle of
+        // ordinary prose must never add a number to that line.
+        if (hasNoteBodyText(cur) && targetAtBlockStart(el, cur)) return cur;
+        if (hasNoteBodyText(cur)) return null;
+      }
+      if (cur.matches && cur.matches('section,div') && hasNoteBodyText(cur) && targetAtBlockStart(el, cur)) {
+        var children = cur.querySelectorAll('li,dd,p,aside,blockquote');
+        if (children.length === 1) return children[0];
+        if (children.length === 0 && cur === el) return cur;
+      }
+      cur = cur.parentElement;
+    }
+    // Do not guess by taking the next paragraph after an empty anchor. EPUBs
+    // frequently put such anchors on the preceding reading line; that used to
+    // inject a random number into the paragraph above an actual note.
+    return null;
+  }
+  function numberLabelHost(block){
+    if (!block) return null;
+    var selector = 'p,dd,blockquote,aside,li';
+    // Prefer the first actual leaf text block. In particular, never put the
+    // generated number on an outer <li>/<aside> when its text starts in a nested
+    // <p>: a ::before/first-child on the wrapper appears on a separate line above.
+    var candidates = [];
+    if (block.matches && block.matches(selector)) candidates.push(block);
+    if (block.querySelectorAll) {
+      Array.prototype.forEach.call(block.querySelectorAll(selector), function(el){ candidates.push(el); });
+    }
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!hasNoteBodyText(el)) continue;
+      if (el.querySelector(selector)) continue;
+      return el;
+    }
+    // A simple block with direct text and no paragraph/list descendants is safe.
+    if (hasNoteBodyText(block) && (!block.querySelector || !block.querySelector(selector))) return block;
+    return null;
+  }
+  function noteText(target){
+    if (!target) return '';
+    var clone = target.cloneNode(true);
+    clone.querySelectorAll('[data-es-fn-back],a[data-es-fn]').forEach(function(n){ n.remove(); });
+    var t = (clone.textContent || '').replace(/\u00a0/g, ' ').trim();
+    t = t.replace(/^[\\*＊✻✳\uFE61†‡]+\s*/, '');
+    t = t.replace(/^(?:\[\s*\d+\s*\]|\(\s*\d+\s*\)|\{\s*\d+\s*\}|\d+(?:[.)]|\s+))\s*/, '');
+    return t.trim();
+  }
+  function hasVisibleNumber(block){
+    var t = (block.textContent || '').replace(/\u00a0/g, ' ').trim();
+    return /^(?:[\\*＊✻✳\uFE61†‡]+\s*)?(?:\[\s*\d+\s*\]|\(\s*\d+\s*\)|\{\s*\d+\s*\}|\d+(?:[.)]|\s+))\s*/.test(t);
+  }
+  function isTypedNote(el){
+    var type = (el.getAttribute('epub:type') || '').toLowerCase();
+    var role = (el.getAttribute('role') || '').toLowerCase();
+    var cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+    return /(^|\s)(footnote|rearnote|endnote|doc-footnote)(\s|$)/.test(type + ' ' + role)
+      || /(^|[-_\s])(footnote|endnote)([-_\s]|$)/.test(cls);
+  }
+  function numberNotes(extraTargets){
+    var items = [], seenHosts = new Set();
+    function add(el){
+      if (!el) return;
+      var block = blockForTarget(el);
+      var host = numberLabelHost(block);
+      if (!block || !host || !hasNoteBodyText(host) || seenHosts.has(host)) return;
+      // A linked destination and its explicitly typed parent may describe the
+      // same note. Deduplicate by the actual text block, not by wrapper element.
+      seenHosts.add(host);
+      items.push({block:block, host:host});
+    }
+    noteTargets.concat(extraTargets || []).forEach(add);
+
+    // Only explicit EPUB note semantics and destinations of verified note links
+    // are numbered. Never infer a note from a paragraph that merely starts with '*'.
+    document.querySelectorAll('p,li,dd,aside,blockquote,section,div').forEach(function(el){
+      if (!isTypedNote(el)) return;
+      var nestedTyped = Array.prototype.some.call(el.querySelectorAll('p,li,dd,aside,blockquote,section,div'), isTypedNote);
+      if (!nestedTyped) add(el);
+    });
+
+    items.sort(function(a,b){
+      if (a.host === b.host) return 0;
+      var p = a.host.compareDocumentPosition(b.host);
+      return p & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+    });
+
+    document.querySelectorAll('[data-es-num]').forEach(function(n){ n.removeAttribute('data-es-num'); });
+    document.querySelectorAll('[data-es-footnote-number]').forEach(function(n){ n.remove(); });
+    document.querySelectorAll('[data-es-label]').forEach(function(n){ n.removeAttribute('data-es-label'); });
+    items.forEach(function(item, i){
+      var n = i + 1;
+      item.block.setAttribute('data-es-num', String(n));
+      if (!hasVisibleNumber(item.host)) {
+        // Insert a real inline label into the exact first text block. A pseudo-element
+        // on a wrapper could land on its own line when the EPUB has nested blocks.
+        var label = document.createElement('span');
+        label.className = '__footnote-number';
+        label.setAttribute('data-es', 'footnote-number');
+        label.setAttribute('data-es-footnote-number', '1');
+        label.setAttribute('aria-hidden', 'true');
+        label.textContent = n + '. ';
+        item.host.insertBefore(label, item.host.firstChild);
+      }
+    });
+  }
+
+  function ensureRefId(a){
+    // Assign our own per-document token to this exact link. Do not rely on EPUB
+    // ids or copied private attributes: either may be duplicated in source books.
+    var token = 'es-fn-ref-' + (++refSeq);
+    a.setAttribute('data-es-fn-ref', token);
+    return token;
+  }
+  function findReferenceByToken(token){
+    if (!token) return null;
+    var links = document.querySelectorAll('a[data-es-fn-ref]');
+    for (var i = 0; i < links.length; i++)
+      if (links[i].getAttribute('data-es-fn-ref') === String(token)) return links[i];
+    return null;
+  }
+
+  function processFootnotes(){
+    if (fnProcessed || editing) return;
+    fnProcessed = true;
+    noteTargets = [];
+    Array.prototype.slice.call(document.querySelectorAll('a[href]')).forEach(function(a){
+      var parsed = resolveBookHref(a.getAttribute('href'));
+      if (!isNoteMarker(a, parsed)) return;
+      var ref = ensureRefId(a);
+      a.setAttribute('data-es-fn', '1');
+      a.setAttribute('data-es-fn-id', parsed.id);
+      a.setAttribute('data-es-fn-file', parsed.file);
+      a.setAttribute('data-es-fn-ref', ref);
+      if (parsed.file === localPath) {
+        var target = findTarget(parsed.id);
+        if (target) noteTargets.push(target);
+      }
+    });
+    numberNotes();
+  }
+
+  function restoreFootnotes(){
+    cancelHover();
+    unmarkStar();
+    document.querySelectorAll('[data-es-fn-back]').forEach(function(n){ n.remove(); });
+    document.querySelectorAll('[data-es-footnote-number]').forEach(function(n){ n.remove(); });
+    document.querySelectorAll('[data-es-num]').forEach(function(n){
+      n.removeAttribute('data-es-num');
+      delete n.__back;
+    });
+    document.querySelectorAll('[data-es-label]').forEach(function(n){ n.removeAttribute('data-es-label'); });
+    document.querySelectorAll('a[data-es-fn]').forEach(function(n){
+      ['data-es-fn','data-es-fn-id','data-es-fn-file','data-es-fn-ref','data-es-fn-autoid'].forEach(function(at){ n.removeAttribute(at); });
+    });
+    refSeq = 0;
+    noteTargets = [];
+    fnProcessed = false;
+  }
+
+  function noteContent(id){
+    var el = findTarget(id);
+    if (!el) return '';
+    var block = noteBlock(el) || blockForTarget(el);
+    if (!block) return '';
+    if (!noteBlock(el)) { noteTargets.push(el); numberNotes(); }
+    block = noteBlock(el) || block;
+    var text = noteText(block);
+    var num = block && block.getAttribute('data-es-num');
+    var explicit = (block && (block.textContent || '').replace(/\u00a0/g, ' ').trim().match(/^(?:[\\*＊✻✳\uFE61†‡]+\s*)?(?:\[\s*(\d+)\s*\]|\(\s*(\d+)\s*\)|\{\s*(\d+)\s*\}|(\d+)(?:[.)]|\s+))/));
+    var shown = explicit ? (explicit[1] || explicit[2] || explicit[3] || explicit[4]) : num;
+    return text ? (shown ? shown + '. ' : '') + text : '';
+  }
+
+  function clearReturnMark(){
+    try { if (window.CSS && CSS.highlights) CSS.highlights.delete('epub-footnote-return'); } catch(e) {}
+    returnOverlays.forEach(function(el){ if (el && el.parentNode) el.parentNode.removeChild(el); });
+    returnOverlays = [];
+  }
+  function unmarkStar(){
+    clearTimeout(fromTimer);
+    clearReturnMark();
+    // Also remove the temporary highlight used when arriving at a note.
+    document.querySelectorAll('.__from').forEach(function(x){
+      x.classList.remove('__from');
+      if (!x.getAttribute('class')) x.removeAttribute('class');
+    });
+  }
+  function markStar(el){
+    if (!el || !el.matches || !el.matches('a[data-es-fn-ref][href]')) {
+      post({type:'reference-missing'});
+      return false;
+    }
+    // Highlight the actual star glyph, not the anchor box. Some EPUBs wrap a
+    // whole phrase/paragraph in the link; selecting one marker character keeps
+    // the return feedback limited to the single footnote star.
+    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+    var node = null, match = null;
+    while ((node = walker.nextNode())) {
+      match = /[*＊✻✳\uFE61†‡]/.exec(node.nodeValue || '');
+      if (match) break;
+    }
+    if (!node || !match) { post({type:'reference-missing'}); return false; }
+    unmarkStar();
+    try {
+      var range = document.createRange();
+      range.setStart(node, match.index);
+      range.setEnd(node, match.index + match[0].length);
+      var rects = range.getClientRects();
+      if (!rects.length) { post({type:'reference-missing'}); return false; }
+      if (window.CSS && CSS.highlights && window.Highlight) {
+        CSS.highlights.set('epub-footnote-return', new Highlight(range));
+      } else {
+        for (var i = 0; i < rects.length; i++) {
+          var r = rects[i];
+          if (!(r.width > 0 && r.height > 0)) continue;
+          var overlay = document.createElement('span');
+          overlay.setAttribute('data-es', 'return-overlay');
+          overlay.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;background:rgba(255,159,67,.4);outline:1px solid rgba(232,89,12,.8);border-radius:1px;';
+          document.body.appendChild(overlay);
+          returnOverlays.push(overlay);
+        }
+      }
+      fromTimer = setTimeout(unmarkStar, 3000);
+      post({type:'markpos', y:rects[0].top});
+      return true;
+    } catch(e) {
+      post({type:'highlight-error', message:String(e)});
+      return false;
+    }
+  }
+  function lastNoteTextHost(block){
+    if (!block) return null;
+    var selector = 'p,li,dd,aside,blockquote';
+    var candidates = [];
+    if (block.matches && block.matches(selector)) candidates.push(block);
+    if (block.querySelectorAll) {
+      Array.prototype.forEach.call(block.querySelectorAll(selector), function(el){ candidates.push(el); });
+    }
+    // Prefer the last leaf paragraph/list item which actually contains note text.
+    // This puts the return arrow after the last sentence instead of after a wrapper
+    // (which would create a new line beneath the note).
+    for (var i = candidates.length - 1; i >= 0; i--) {
+      var el = candidates[i];
+      if (!hasNoteBodyText(el)) continue;
+      if (el.querySelector(selector)) continue;
+      return el;
+    }
+    return numberLabelHost(block) || block;
+  }
+  function insertInlineAtEnd(host, node){
+    if (!host || !node) return;
+    var walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT, {
+      acceptNode:function(textNode){
+        var p = textNode.parentElement;
+        while (p && p !== host) {
+          if (p.hasAttribute('data-es') || p.hasAttribute('data-es-fn-back')) return NodeFilter.FILTER_REJECT;
+          p = p.parentElement;
+        }
+        return textNode.nodeValue && textNode.nodeValue.length
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    var last = null;
+    while (walker.nextNode()) last = walker.currentNode;
+    if (!last) { host.appendChild(node); return; }
+    // Insert after the top-level inline child containing the final text node.
+    // This keeps the arrow inline, even when the last word is wrapped in <em>/<a>.
+    var child = last;
+    while (child.parentNode && child.parentNode !== host) child = child.parentNode;
+    if (child.parentNode === host) host.insertBefore(node, child.nextSibling);
+    else host.appendChild(node);
+  }
+
+  function addBackLink(target, fromFile, fromRef){
+    var block = noteBlock(target) || blockForTarget(target);
+    // Do not attach a return arrow to an ambiguous empty anchor or to the
+    // previous reading paragraph. Only a confirmed note block gets a backlink.
+    if (!block || !fromFile || !fromRef) return;
+    removeBack(block);
+    block.__back = {file:fromFile, ref:fromRef};
+    var back = document.createElement('a');
+    back.href = '#';
+    back.textContent = ' ↩';
+    back.setAttribute('data-es-fn', '1');
+    back.setAttribute('data-es-fn-back', '1');
+    back.setAttribute('aria-label', 'Назад к месту ссылки');
+    back.title = 'Назад к месту ссылки';
+    back.style.cssText = 'text-decoration:none;margin-left:.3em;opacity:.65;cursor:pointer;white-space:nowrap;';
+    back.addEventListener('click', function(ev){
+      ev.preventDefault(); ev.stopPropagation();
+      goBack(block);
+    });
+    var host = lastNoteTextHost(block);
+    insertInlineAtEnd(host, back);
+  }
+  function removeBack(block){
+    if (!block) return;
+    block.querySelectorAll('[data-es-fn-back]').forEach(function(x){ x.remove(); });
+    delete block.__back;
+  }
+  function goBack(block){
+    if (!block) return;
+    var from = block.__back;
+    if (!from) return;
+    removeBack(block);
+    cancelHover();
+    post({type:'footnote-back', file:from.file, ref:from.ref});
+  }
+  function scrollToTarget(el, fromFile, fromRef){
+    if (!el) { post({type:'target-missing'}); return; }
+    cancelHover();
+    unmarkStar();
+    var markEl = (noteBlock(el) || el);
+    markEl.classList.add('__from');
+    fromTimer = setTimeout(unmarkStar, 3000);
+    post({type:'markpos', y:el.getBoundingClientRect().top});
+    if (fromFile && fromRef) addBackLink(el, fromFile, fromRef);
+  }
+
+  // ---------- Stable hover preview ----------
+  function showTip(a, text, req){
+    if (!a || !a.isConnected || a !== hoverLink || req !== hoverReq) return;
+    removeTip();
+    tipEl = document.createElement('div');
+    tipEl.setAttribute('data-es', 'tip');
+    tipEl.textContent = text || 'Текст примечания не найден';
+    tipEl.style.cssText = [
+      'position:fixed','z-index:2147483647','background:#fffbe6','color:#222',
+      'border:1px solid #d4b85a','padding:8px 12px','border-radius:6px',
+      'width:max-content','max-width:min(420px,calc(100vw - 16px))',
+      'max-height:min(60vh,420px)','overflow:auto','overflow-wrap:anywhere',
+      'white-space:pre-wrap','box-shadow:0 2px 10px rgba(0,0,0,.2)',
+      'font-size:.9em','line-height:1.45','pointer-events:none'
+    ].join(';');
+    document.body.appendChild(tipEl);
+    var r = a.getBoundingClientRect();
+    var left = Math.max(8, Math.min(r.left, window.innerWidth - 428));
+    tipEl.style.left = left + 'px';
+    tipEl.style.top = Math.min(window.innerHeight - 40, r.bottom + 6) + 'px';
+    var currentTip = tipEl;
+    requestAnimationFrame(function(){
+      if (tipEl !== currentTip || !a.isConnected || req !== hoverReq) return;
+      var tr = currentTip.getBoundingClientRect();
+      if (tr.right > window.innerWidth - 8)
+        currentTip.style.left = Math.max(8, window.innerWidth - tr.width - 8) + 'px';
+      if (tr.bottom > window.innerHeight - 8)
+        currentTip.style.top = Math.max(8, r.top - tr.height - 6) + 'px';
+    });
+  }
+  function beginHover(a){
+    if (!a || editing || a.hasAttribute('data-es-fn-back') || a === hoverLink) return;
+    cancelHover();
+    hoverLink = a;
+    var req = hoverReq;
+    hoverDelay = setTimeout(function(){
+      if (req !== hoverReq || hoverLink !== a || !a.isConnected) return;
+      var file = a.getAttribute('data-es-fn-file') || '';
+      var id = a.getAttribute('data-es-fn-id') || '';
+      if (!id) { showTip(a, 'Ссылка на примечание не содержит ID', req); return; }
+      if (file === localPath) {
+        showTip(a, noteContent(id), req);
+        return;
+      }
+      post({type:'getnote', file:file, id:id, req:req});
+      hoverTimeout = setTimeout(function(){
+        if (req === hoverReq && hoverLink === a && !tipEl)
+          showTip(a, 'Не удалось загрузить текст примечания', req);
+      }, 3500);
+    }, 140);
+  }
+
+  document.addEventListener('pointerover', function(e){
+    var a = e.target && e.target.closest && e.target.closest('a[data-es-fn]');
+    if (!a || a.hasAttribute('data-es-fn-back')) return;
+    if (e.relatedTarget && a.contains(e.relatedTarget)) return;
+    beginHover(a);
+  }, true);
+  document.addEventListener('pointerout', function(e){
+    var a = e.target && e.target.closest && e.target.closest('a[data-es-fn]');
+    if (!a || a.hasAttribute('data-es-fn-back')) return;
+    if (e.relatedTarget && a.contains(e.relatedTarget)) return;
+    if (a === hoverLink) cancelHover();
+  }, true);
+  document.addEventListener('scroll', cancelHover, true);
+
+  // A single navigation path is used for both same-chapter and cross-chapter notes.
+  document.addEventListener('click', function(e){
+    var a = e.target && e.target.closest && e.target.closest('a[data-es-fn]');
+    if (!a) return;
+    if (a.hasAttribute('data-es-fn-back')) return; // the dedicated handler above performs the return
+    if (editing) return;
+    e.preventDefault(); e.stopPropagation();
+    cancelHover();
+    clearMarks();
+    var file = a.getAttribute('data-es-fn-file') || '';
+    var id = a.getAttribute('data-es-fn-id') || '';
+    var ref = a.getAttribute('data-es-fn-ref') || a.id;
+    if (!file || !id || !ref) { post({type:'target-missing'}); return; }
+    post({type:'footnote', file:file, id:id, fromFile:localPath, fromRef:ref});
+  }, true);
+
+  // ---------- Snapshot ----------
+  function snapshot(){
+    var was = fnProcessed;
+    if (was) restoreFootnotes();
+    var root = document.documentElement.cloneNode(true);
+    root.querySelectorAll('[data-es]').forEach(function(n){ n.remove(); });
+    root.querySelectorAll('mark.__hit').forEach(function(n){ n.replaceWith(document.createTextNode(n.textContent)); });
+    root.normalize();
+    root.classList.remove('__dark');
+    if (!root.getAttribute('class')) root.removeAttribute('class');
+    var b = root.querySelector('body');
+    if (b) { b.removeAttribute('contenteditable'); b.removeAttribute('spellcheck'); }
+    var out = (/xml/.test(document.contentType) || /\.xhtml$/i.test(location.pathname)) ? new XMLSerializer().serializeToString(root) : root.outerHTML;
+    if (was) processFootnotes();
+    return out;
+  }
+
+  function doGoto(d){
+    var run = function(){
+      if (d.markRef) {
+        var sourceLink = findReferenceByToken(d.id);
+        if (!sourceLink) { post({type:'reference-missing'}); return; }
+        markStar(sourceLink);
+        return;
+      }
+      var el = findTarget(d.id);
+      if (!el) { post({type:'target-missing', id:d.id}); return; }
+      if (!noteBlock(el)) { noteTargets.push(el); numberNotes(); }
+      scrollToTarget(el, d.fromFile, d.fromRef);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run, {once:true});
+    else run();
+  }
+
+  addEventListener('message', function(e){
+    var d = e.data || {};
+    if (String(d.__load) !== String(DOC_LOAD)) return;
+    switch (d.type) {
+      case 'mark': mark(d); break;
+      case 'marks': markAll(d); break;
+      case 'clear-mark': clearMarks(); break;
+      case 'theme': document.documentElement.classList.toggle('__dark', !!d.dark); break;
+      case 'edit':
+        editing = !!d.on;
+        if (editing) {
+          clearMarks();
+          restoreFootnotes();
+          document.body.setAttribute('contenteditable', 'true');
+          document.body.setAttribute('spellcheck', 'false');
+        } else {
+          document.body.removeAttribute('contenteditable');
+          document.body.removeAttribute('spellcheck');
+          processFootnotes();
+        }
+        break;
+      case 'undo': document.execCommand('undo'); break;
+      case 'redo': document.execCommand('redo'); break;
+      case 'getdoc': clearMarks(); post({type:'doc', id:d.id, html:snapshot()}); break;
+      case 'getnote':
+        post({type:'note', to:d.to, toLoad:d.toLoad, req:d.req, text:noteContent(d.id)});
+        break;
+      case 'notedata':
+        if (hoverLink && d.req === hoverReq && hoverLink.isConnected) {
+          clearTimeout(hoverTimeout); hoverTimeout = 0;
+          showTip(hoverLink, d.text, d.req);
+        }
+        break;
+      case 'gotoref': {
+        var ref = document.querySelectorAll('a[href]:not([data-es-fn-back])')[d.n];
+        if (ref) markStar(ref);
+        break;
+      }
+      case 'gotofn': doGoto(d); break;
+      case 'scrollto': {
+        var el = findTarget(d.id);
+        if (el) post({type:'markpos', y:el.getBoundingClientRect().top});
+        else post({type:'target-missing', id:d.id});
+        break;
+      }
+    }
+  });
+
+  addEventListener('input', function(){ post({type:'dirty'}); }, true);
+  addEventListener('focus', function(){ post({type:'focus'}); });
+  addEventListener('keydown', function(e){
+    var mod = e.ctrlKey || e.metaKey;
+    if (mod && /^(w|Tab|p|o|f|s|e)$/i.test(e.key)) {
+      e.preventDefault(); post({type:'key', key:e.key, shift:e.shiftKey}); return;
+    }
+    if (!editing && !mod && !e.altKey && /^(PageDown|PageUp| |ArrowDown|ArrowUp|Home|End)$/.test(e.key)) {
+      e.preventDefault(); post({type:'scrollkey', key:e.key, shift:e.shiftKey});
+    }
+  });
+
+  document.addEventListener('dragstart', function(e){ if (!editing) e.preventDefault(); }, true);
+  ['wheel','touchstart','mousedown'].forEach(function(ev){
+    addEventListener(ev, function(){ markTrack = false; post({type:'userinput'}); }, {capture:true, passive:true});
+  });
+  document.addEventListener('contextmenu', function(e){ e.preventDefault(); e.stopPropagation(); }, true);
+  addEventListener('click', function(e){
+    var a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (!a || a.hasAttribute('data-es-fn')) return;
+    if (editing) return;
+    e.preventDefault();
+    post({type:'link', href:a.href});
+  }, true);
+
+  function initFootnotes(){ if (!editing) processFootnotes(); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initFootnotes, {once:true});
+  else initFootnotes();
+  // 'ready' must not depend on window.load alone: a huge chapter or slow resource would
+  // otherwise leave the viewer waiting (blank page, lost highlight). Sent once.
+  var readySent = false;
+  function sendReady(){ if (readySent) return; readySent = true; report(); post({type:'ready'}); }
+  addEventListener('load', function(){ sendReady(); report(); retrack(); });
+  setTimeout(sendReady, 3000);
+})();
+
+//]]></script>
